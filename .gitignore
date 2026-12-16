@@ -1,0 +1,11 @@
+bin/
+out/
+.cache/
+*.raw
+*.qcow2
+*.img
+*.vhd
+*.vmdk
+*.ova
+*.oci.tar
+*.tar.gz

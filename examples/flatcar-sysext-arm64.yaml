@@ -1,0 +1,20 @@
+apiVersion: imagebuilder.x-k8s.io/v1alpha1
+kind: ImageBuildSpec
+metadata:
+  name: capi-flatcar-sysext-arm64
+spec:
+  os:
+    family: flatcar
+    version: stable
+    arch: arm64
+  runtime:
+    type: containerd
+    version: "2.4.3"
+    runcVersion: "1.6.0"
+    crictlVersion: "1.37.0"
+    cniPluginsVersion: "1.10.0"
+  kubernetes:
+    version: v1.37.4
+  outputs:
+    - type: sysext
+      target: ./out/flatcar-kubernetes-v1.37.4-arm64.raw

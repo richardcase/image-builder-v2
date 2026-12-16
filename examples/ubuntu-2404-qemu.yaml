@@ -1,0 +1,30 @@
+apiVersion: imagebuilder.x-k8s.io/v1alpha1
+kind: ImageBuildSpec
+metadata:
+  name: capi-ubuntu-2404-qemu
+spec:
+  os:
+    family: ubuntu
+    version: "24.04"
+    arch: amd64
+    bootMode: uefi
+    diskSize: 4G
+    params:
+      kernelFlavor: virtual
+  runtime:
+    type: containerd
+    version: "2.4.3"
+    runcVersion: "1.6.0"
+    crictlVersion: "1.37.0"
+    cniPluginsVersion: "1.10.0"
+  kubernetes:
+    version: v1.37.4
+  customizations:
+    - type: file
+      path: /etc/sysctl.d/99-inotify.conf
+      mode: "0644"
+      content: |
+        fs.inotify.max_user_watches = 524288
+  outputs:
+    - type: qcow2
+      target: ./out/ubuntu-2404-v1.37.4.qcow2
