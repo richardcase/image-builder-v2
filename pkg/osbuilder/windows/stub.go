@@ -45,13 +45,15 @@ func (b *Builder) Build(_ context.Context, deps osbuilder.BuildDeps, spec *v1alp
 		return nil, err
 	}
 
-	wantsRecipe := false
+	supportedOutput := false
 	for _, o := range spec.Spec.Outputs {
-		if o.Type == v1alpha1.OutputTypeRecipe {
-			wantsRecipe = true
+		if o.Type == v1alpha1.OutputTypeRecipe || o.Type == v1alpha1.OutputTypeAWSAMI {
+			supportedOutput = true
+		} else {
+			return nil, fmt.Errorf("build windows %s (%s) output %q: %w", spec.Spec.OS.Version, spec.Spec.OS.Arch, o.Type, ErrWindowsNotImplemented)
 		}
 	}
-	if !wantsRecipe {
+	if !supportedOutput {
 		return nil, fmt.Errorf("build windows %s (%s): %w", spec.Spec.OS.Version, spec.Spec.OS.Arch, ErrWindowsNotImplemented)
 	}
 
@@ -114,13 +116,16 @@ phases:
         action: ExecutePowerShell
         inputs:
           commands:
+            - $ErrorActionPreference = 'Stop'
             - Install-WindowsFeature -Name Containers
+      - name: RebootAfterContainersFeature
+        action: Reboot
       - name: InstallContainerd
         action: ExecutePowerShell
         inputs:
           commands:
             - $ErrorActionPreference = 'Stop'
-            - New-Item -ItemType Directory -Force -Path C:\Program Files\containerd, C:\k | Out-Null
+            - New-Item -ItemType Directory -Force -Path C:\Temp, 'C:\Program Files\containerd', C:\k | Out-Null
             - $url = 'https://github.com/containerd/containerd/releases/download/v%s/containerd-%s-windows-%s.tar.gz'
             - Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile C:\Temp\containerd.tar.gz
             - Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256sum" -OutFile C:\Temp\containerd.sha256
@@ -128,6 +133,7 @@ phases:
             - $actual = (Get-FileHash C:\Temp\containerd.tar.gz -Algorithm SHA256).Hash.ToLower()
             - if ($actual -ne $expected.ToLower()) { throw "containerd SHA256 mismatch" }
             - tar.exe -xzf C:\Temp\containerd.tar.gz -C 'C:\Program Files\containerd' --strip-components=1
+            - & 'C:\Program Files\containerd\containerd.exe' config default | Out-File -FilePath 'C:\Program Files\containerd\config.toml' -Encoding ascii
             - & 'C:\Program Files\containerd\containerd.exe' --register-service
             - Start-Service containerd
       - name: InstallKubernetesBinaries
@@ -135,6 +141,7 @@ phases:
         inputs:
           commands:
             - $ErrorActionPreference = 'Stop'
+            - New-Item -ItemType Directory -Force -Path C:\Temp, C:\k | Out-Null
             - foreach ($bin in @('kubelet.exe', 'kubeadm.exe', 'kubectl.exe')) {
                 $u = "https://dl.k8s.io/release/%s/bin/windows/%s/$bin";
                 Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile "C:\k\$bin";
@@ -144,16 +151,24 @@ phases:
               }
             - $cUrl = 'https://github.com/kubernetes-sigs/cri-tools/releases/download/v%s/crictl-v%s-windows-%s.tar.gz'
             - Invoke-WebRequest -UseBasicParsing -Uri $cUrl -OutFile C:\Temp\crictl.tar.gz
+            - $cExp = (Invoke-WebRequest -UseBasicParsing -Uri "$cUrl.sha256").Content.Split(' ')[0].Trim().ToLower()
+            - $cAct = (Get-FileHash C:\Temp\crictl.tar.gz -Algorithm SHA256).Hash.ToLower()
+            - if ($cAct -ne $cExp) { throw "crictl SHA256 mismatch" }
             - tar.exe -xzf C:\Temp\crictl.tar.gz -C C:\k
+            - $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+            - '[Environment]::SetEnvironmentVariable("Path", "$machinePath;C:\k;C:\Program Files\containerd", "Machine")'
+            - Remove-Item -Recurse -Force C:\Temp -ErrorAction SilentlyContinue
   - name: validate
     steps:
       - name: VerifyInstall
         action: ExecutePowerShell
         inputs:
           commands:
+            - $ErrorActionPreference = 'Stop'
             - & 'C:\k\kubeadm.exe' version -o short
             - & 'C:\k\kubelet.exe' --version
-            - (Get-Service containerd).Status
+            - $svc = (Get-Service containerd).Status
+            - if ($svc -ne 'Running') { throw "containerd service not running: $svc" }
 `, spec.Spec.OS.Version, strings.TrimPrefix(k8sVer, "v"), ctrdVer, crictlVer, k8sVer, ctrdVer, ctrdVer, arch, k8sVer, arch, crictlVer, crictlVer, arch)
 }
 

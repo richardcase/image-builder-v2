@@ -7,7 +7,7 @@ spec:
     family: ubuntu
     version: "24.04"
     arch: amd64
-    bootMode: uefi
+    bootMode: hybrid # Boots UEFI on AWS Nitro AND Legacy BIOS on AWS Non-Nitro Xen HVM (t2/m4/c4/r4)
     diskSize: 4G
     params:
       kernelFlavor: virtual
@@ -24,3 +24,4 @@ spec:
       target: us-east-1
       config:
         imageName: capi-ubuntu-2404-v1.37.4
+        appendTimestamp: "true"

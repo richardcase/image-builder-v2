@@ -119,14 +119,17 @@ func newBuildCmd() *cobra.Command {
 				return err
 			}
 
-			bk, err := buildkit.New(ctx, buildkit.Options{
-				Addr:      buildkitAddr,
-				ProgressW: os.Stderr,
-			})
-			if err != nil {
-				return err
+			var bk *buildkit.Client
+			if spec.Spec.OS.Family != v1alpha1.OSFamilyWindows {
+				bk, err = buildkit.New(ctx, buildkit.Options{
+					Addr:      buildkitAddr,
+					ProgressW: os.Stderr,
+				})
+				if err != nil {
+					return err
+				}
+				defer bk.Close()
 			}
-			defer bk.Close()
 
 			workDir, err := os.MkdirTemp("", "image-builder-v2-*")
 			if err != nil {
@@ -221,6 +224,7 @@ func newVerifyBootCmd() *cobra.Command {
 	var (
 		diskPath    string
 		osFamily    string
+		firmware    string
 		timeout     time.Duration
 		keepRunning bool
 		sshKey      string
@@ -229,11 +233,12 @@ func newVerifyBootCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "verify-boot",
-		Short: "Boot a built UEFI disk image in headless QEMU/OVMF and verify containerd, kubeadm, and kubelet",
+		Short: "Boot a built UEFI or hybrid BIOS disk image in headless QEMU and verify containerd, kubeadm, and kubelet",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			res, err := verify.VerifyBootQEMU(cmd.Context(), verify.BootOptions{
 				DiskPath:    diskPath,
 				OSFamily:    osFamily,
+				Firmware:    firmware,
 				Timeout:     timeout,
 				KeepRunning: keepRunning,
 				SSHKey:      sshKey,
@@ -251,6 +256,7 @@ func newVerifyBootCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&diskPath, "disk", "", "Path to built .qcow2 or .raw disk image")
 	cmd.Flags().StringVar(&osFamily, "os", v1alpha1.OSFamilyUbuntu, "Target OS family (ubuntu, bootc, flatcar)")
+	cmd.Flags().StringVar(&firmware, "firmware", "uefi", "QEMU firmware mode: uefi (EDK2/OVMF, simulates AWS Nitro) or bios (SeaBIOS, simulates AWS Non-Nitro Xen)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 3*time.Minute, "Maximum boot verification timeout")
 	cmd.Flags().BoolVar(&keepRunning, "keep-running", false, "Keep the QEMU VM running after verification until Ctrl+C for interactive inspection")
 	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "Path to SSH public key file (e.g. ~/.ssh/id_ed25519.pub) or inline public key to authorize")

@@ -38,7 +38,7 @@ func TestWindowsRecipeGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	compStr := string(compBytes)
-	for _, want := range []string{"v1.37.4", "2.4.3", "SHA256", "kubelet.exe", "containerd.exe"} {
+	for _, want := range []string{"v1.37.4", "2.4.3", "SHA256", "kubelet.exe", "containerd.exe", "action: Reboot", `C:\Temp`, "crictl SHA256 mismatch"} {
 		if !strings.Contains(compStr, want) {
 			t.Errorf("expected %q in EC2 Image Builder component YAML", want)
 		}
@@ -55,10 +55,21 @@ func TestWindowsRecipeGeneration(t *testing.T) {
 		}
 	}
 
-	// Verify live aws-ami output still cleanly returns ErrWindowsNotImplemented.
-	liveSpec := *spec
-	liveSpec.Spec.Outputs = []v1alpha1.OutputSpec{{Type: v1alpha1.OutputTypeAWSAMI, Target: "us-east-1"}}
-	if _, err := b.Build(context.Background(), osbuilder.BuildDeps{WorkDir: t.TempDir()}, &liveSpec); !errors.Is(err, ErrWindowsNotImplemented) {
-		t.Fatalf("expected ErrWindowsNotImplemented for live aws-ami windows build, got %v", err)
+	// Verify live aws-ami output is accepted and produces the recipe directory for the AWS publisher.
+	awsSpec := *spec
+	awsSpec.Spec.Outputs = []v1alpha1.OutputSpec{{Type: v1alpha1.OutputTypeAWSAMI, Target: "us-east-1"}}
+	awsRes, err := b.Build(context.Background(), osbuilder.BuildDeps{WorkDir: t.TempDir()}, &awsSpec)
+	if err != nil {
+		t.Fatalf("expected aws-ami windows build to render recipe dir, got %v", err)
+	}
+	if awsRes.PrimaryKind != osbuilder.ArtifactRecipeDir || awsRes.RecipeDirPath == "" {
+		t.Fatalf("unexpected aws-ami BuildResult: %+v", awsRes)
+	}
+
+	// Verify unsupported local disk output (e.g. qcow2) still cleanly returns ErrWindowsNotImplemented.
+	qcowSpec := *spec
+	qcowSpec.Spec.Outputs = []v1alpha1.OutputSpec{{Type: v1alpha1.OutputTypeQCOW2, Target: "./out/win.qcow2"}}
+	if _, err := b.Build(context.Background(), osbuilder.BuildDeps{WorkDir: t.TempDir()}, &qcowSpec); !errors.Is(err, ErrWindowsNotImplemented) {
+		t.Fatalf("expected ErrWindowsNotImplemented for qcow2 windows build, got %v", err)
 	}
 }

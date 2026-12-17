@@ -53,6 +53,18 @@ for f in examples/*.yaml; do ./bin/image-builder validate -f "$f"; done
 # Render zero-Packer Windows Server 2022 AWS EC2 Image Builder + Azure Image Builder recipes + SPDX SBOM
 ./bin/image-builder build -f examples/windows-2022-aws.yaml
 
+# Build a hybrid UEFI + Legacy BIOS Ubuntu 24.04 image (AWS Nitro + Non-Nitro Xen HVM) and boot-test both firmwares!
+./bin/image-builder build -f examples/ubuntu-2404-hybrid-qemu.yaml
+./bin/image-builder inspect --artifact ./out/ubuntu-2404-hybrid-v1.37.4.qcow2 -f examples/ubuntu-2404-hybrid-qemu.yaml
+./bin/image-builder verify-boot --disk ./out/ubuntu-2404-hybrid-v1.37.4.qcow2 --os ubuntu --firmware uefi
+./bin/image-builder verify-boot --disk ./out/ubuntu-2404-hybrid-v1.37.4.qcow2 --os ubuntu --firmware bios
+
+# Live AWS submission (requires AWS credentials in environment / AWS_PROFILE):
+# 1) Linux Ubuntu 24.04 hybrid AMI (Nitro UEFI + Non-Nitro Xen BIOS) via zero-VM EBS Direct APIs (~1-2 min)
+./bin/image-builder build -f examples/ubuntu-2404-aws.yaml
+# 2) Windows Server 2022 AMI via AWS EC2 Image Builder (zero Packer, ~20-35 min)
+./bin/image-builder build -f examples/windows-2022-aws-live.yaml
+
 # Interactive single-VM boot with SSH access
 ./bin/image-builder verify-boot \
   --disk ./out/ubuntu-2404-v1.37.4.qcow2 \
@@ -78,4 +90,8 @@ make test
 
 # Full 2-node (1 control plane + 1 worker) rootless QEMU Kubernetes v1.37.4 acceptance test
 make test-acceptance
+
+# Live AWS AMI submission tests (requires AWS credentials; optional AWS_BOOT_TEST=1 AWS_INSTANCE_TYPE=t2.small or t3.small)
+make test-aws-linux
+make test-aws-windows
 ```

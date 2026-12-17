@@ -44,20 +44,35 @@ type EC2Client interface {
 // AWSClientFactory creates region-scoped EBS and EC2 clients (overridable in tests).
 type AWSClientFactory func(ctx context.Context, region string) (EBSClient, EC2Client, error)
 
-// AWS publishes raw disk images directly to AWS AMIs via EBS Direct APIs — zero EC2 builder VM required!
+// AWS publishes raw disk images directly to AWS AMIs via EBS Direct APIs (Linux, zero builder VM)
+// and submits Windows Server recipes via AWS EC2 Image Builder (zero Packer).
 type AWS struct {
-	clientFactory AWSClientFactory
-	concurrency   int
-	pollInterval  time.Duration
+	clientFactory   AWSClientFactory
+	ibClientFactory ImageBuilderClientFactory
+	logWriter       io.Writer
+	concurrency     int
+	pollInterval    time.Duration
+	ibPollInterval  time.Duration
+	iamSettleWait   time.Duration
 }
 
 // NewAWS creates an AWS AMI publisher backed by default AWS SDK v2 credentials.
 func NewAWS() *AWS {
 	return &AWS{
-		clientFactory: defaultAWSClients,
-		concurrency:   8,
-		pollInterval:  3 * time.Second,
+		clientFactory:   defaultAWSClients,
+		ibClientFactory: defaultImageBuilderClients,
+		logWriter:       os.Stderr,
+		concurrency:     8,
+		pollInterval:    3 * time.Second,
+		ibPollInterval:  30 * time.Second,
+		iamSettleWait:   10 * time.Second,
 	}
+}
+
+// WithLogWriter sets the progress log writer for live AWS operations.
+func (a *AWS) WithLogWriter(w io.Writer) *AWS {
+	a.logWriter = w
+	return a
 }
 
 // NewAWSWithFactory creates an AWS AMI publisher with a custom client factory (for unit testing).
@@ -66,9 +81,32 @@ func NewAWSWithFactory(factory AWSClientFactory, concurrency int) *AWS {
 		concurrency = 4
 	}
 	return &AWS{
-		clientFactory: factory,
-		concurrency:   concurrency,
-		pollInterval:  10 * time.Millisecond,
+		clientFactory:   factory,
+		ibClientFactory: defaultImageBuilderClients,
+		logWriter:       io.Discard,
+		concurrency:     concurrency,
+		pollInterval:    10 * time.Millisecond,
+		ibPollInterval:  10 * time.Millisecond,
+		iamSettleWait:   0,
+	}
+}
+
+// NewAWSWithImageBuilderFactory creates an AWS publisher with a custom EC2 Image Builder + IAM factory (for unit testing).
+func NewAWSWithImageBuilderFactory(factory ImageBuilderClientFactory) *AWS {
+	return &AWS{
+		clientFactory:   defaultAWSClients,
+		ibClientFactory: factory,
+		logWriter:       io.Discard,
+		concurrency:     4,
+		pollInterval:    10 * time.Millisecond,
+		ibPollInterval:  10 * time.Millisecond,
+		iamSettleWait:   0,
+	}
+}
+
+func (a *AWS) logf(format string, args ...any) {
+	if a.logWriter != nil {
+		fmt.Fprintf(a.logWriter, format, args...)
 	}
 }
 
@@ -85,8 +123,11 @@ func (a *AWS) Supports(outputType string) bool {
 }
 
 func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifact *osbuilder.BuildResult, output v1alpha1.OutputSpec) (*PublishResult, error) {
+	if artifact.PrimaryKind == osbuilder.ArtifactRecipeDir && spec.Spec.OS.Family == v1alpha1.OSFamilyWindows {
+		return a.publishWindowsEC2ImageBuilder(ctx, spec, artifact, output)
+	}
 	if artifact.RawDiskPath == "" {
-		return nil, fmt.Errorf("aws-ami publisher requires a raw disk image (builder %q did not produce one)", artifact.Family)
+		return nil, fmt.Errorf("aws-ami publisher requires a raw disk image or windows recipe dir (builder %q did not produce one)", artifact.Family)
 	}
 
 	region := output.Target
@@ -115,14 +156,19 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 	if imageName == "" {
 		imageName = fmt.Sprintf("capi-%s-%s-%s-%s", spec.Spec.OS.Family, spec.Spec.OS.Version, spec.Spec.Kubernetes.Version, spec.Spec.OS.Arch)
 	}
-	desc := fmt.Sprintf("Kubernetes %s (%s %s %s) built by image-builder v2", spec.Spec.Kubernetes.Version, spec.Spec.OS.Family, spec.Spec.OS.Version, spec.Spec.OS.Arch)
+	if output.Config["appendTimestamp"] == "true" {
+		imageName = fmt.Sprintf("%s-%s", imageName, time.Now().UTC().Format("20060102-150405"))
+	}
+	desc := fmt.Sprintf("Kubernetes %s (%s %s %s %s) built by image-builder v2", spec.Spec.Kubernetes.Version, spec.Spec.OS.Family, spec.Spec.OS.Version, spec.Spec.OS.Arch, spec.Spec.OS.BootMode)
 
 	// 1. Start EBS Direct Snapshot.
+	a.logf("[aws-ebs] starting %d GiB snapshot in %s for %s...\n", volumeGiB, region, imageName)
 	startOut, err := ebsCli.StartSnapshot(ctx, &ebs.StartSnapshotInput{
 		VolumeSize:  aws.Int64(volumeGiB),
 		Description: aws.String(desc),
 		Tags: []ebstypes.Tag{
 			{Key: aws.String("Name"), Value: aws.String(imageName)},
+			{Key: aws.String("image-builder-v2"), Value: aws.String("true")},
 			{Key: aws.String("kubernetes-version"), Value: aws.String(spec.Spec.Kubernetes.Version)},
 			{Key: aws.String("os-family"), Value: aws.String(spec.Spec.OS.Family)},
 		},
@@ -131,12 +177,14 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 		return nil, fmt.Errorf("ebs StartSnapshot: %w", err)
 	}
 	snapshotID := aws.ToString(startOut.SnapshotId)
+	a.logf("[aws-ebs] snapshot %s created; streaming non-zero 512 KiB blocks...\n", snapshotID)
 
 	// 2. Stream non-zero 512 KiB blocks concurrently via PutSnapshotBlock.
 	changedBlocks, err := a.uploadBlocks(ctx, ebsCli, f, info.Size(), snapshotID)
 	if err != nil {
 		return nil, err
 	}
+	a.logf("[aws-ebs] uploaded %d non-zero blocks (%.1f MiB); finalizing snapshot %s...\n", changedBlocks, float64(changedBlocks)*0.5, snapshotID)
 
 	// 3. Finalize snapshot.
 	if _, err := ebsCli.CompleteSnapshot(ctx, &ebs.CompleteSnapshotInput{
@@ -147,11 +195,14 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 	}
 
 	// 4. Wait until snapshot reaches "completed" state.
+	a.logf("[aws-ebs] waiting for snapshot %s to reach completed state...\n", snapshotID)
 	if err := a.waitForSnapshot(ctx, ec2Cli, snapshotID); err != nil {
 		return nil, err
 	}
 
-	// 5. Register HVM + ENA + UEFI-preferred AMI directly from the snapshot.
+	// 5. Register HVM + ENA + SR-IOV + UEFI/UEFI-Preferred AMI directly from the snapshot.
+	// BootMode "uefi-preferred" (when spec.os.bootMode == "hybrid") boots UEFI on AWS Nitro
+	// and Legacy BIOS on AWS Non-Nitro Xen HVM instances (t2, m4, c4, r4, etc.).
 	arch := ec2types.ArchitectureValuesX8664
 	if spec.Spec.OS.Arch == v1alpha1.ArchARM64 {
 		arch = ec2types.ArchitectureValuesArm64
@@ -161,17 +212,18 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 		bootMode = ec2types.BootModeValuesUefi
 	}
 
-	regOut, err := ec2Cli.RegisterImage(ctx, &ec2.RegisterImageInput{
+	regIn := &ec2.RegisterImageInput{
 		Name:               aws.String(imageName),
 		Description:        aws.String(desc),
 		Architecture:       arch,
-		RootDeviceName:     aws.String("/dev/xvda"),
+		RootDeviceName:     aws.String("/dev/sda1"),
 		VirtualizationType: aws.String("hvm"),
 		EnaSupport:         aws.Bool(true),
+		SriovNetSupport:    aws.String("simple"),
 		BootMode:           bootMode,
 		BlockDeviceMappings: []ec2types.BlockDeviceMapping{
 			{
-				DeviceName: aws.String("/dev/xvda"),
+				DeviceName: aws.String("/dev/sda1"),
 				Ebs: &ec2types.EbsBlockDevice{
 					SnapshotId:          aws.String(snapshotID),
 					VolumeSize:          aws.Int32(int32(volumeGiB)),
@@ -180,12 +232,26 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 				},
 			},
 		},
-	})
+		TagSpecifications: []ec2types.TagSpecification{
+			{
+				ResourceType: ec2types.ResourceTypeImage,
+				Tags: []ec2types.Tag{
+					{Key: aws.String("Name"), Value: aws.String(imageName)},
+					{Key: aws.String("image-builder-v2"), Value: aws.String("true")},
+					{Key: aws.String("kubernetes-version"), Value: aws.String(spec.Spec.Kubernetes.Version)},
+					{Key: aws.String("os-family"), Value: aws.String(spec.Spec.OS.Family)},
+					{Key: aws.String("boot-mode"), Value: aws.String(spec.Spec.OS.BootMode)},
+				},
+			},
+		},
+	}
+	regOut, err := ec2Cli.RegisterImage(ctx, regIn)
 	if err != nil {
 		return nil, fmt.Errorf("ec2 RegisterImage: %w", err)
 	}
 
 	amiID := aws.ToString(regOut.ImageId)
+	a.logf("[aws-ebs] registered AMI %s in %s (bootMode=%s, ena=true, sriov=simple)\n", amiID, region, bootMode)
 	return &PublishResult{
 		Type:     output.Type,
 		Target:   region,
@@ -193,6 +259,8 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 		Metadata: map[string]string{
 			"aws.region":         region,
 			"aws.amiId":          amiID,
+			"aws.amiName":        imageName,
+			"aws.bootMode":       string(bootMode),
 			"aws.snapshotId":     snapshotID,
 			"aws.changedBlocks":  fmt.Sprintf("%d", changedBlocks),
 			"aws.volumeSizeGiB":  fmt.Sprintf("%d", volumeGiB),
@@ -241,7 +309,10 @@ func (a *AWS) uploadBlocks(ctx context.Context, ebsCli EBSClient, f *os.File, si
 					recordErr(fmt.Errorf("PutSnapshotBlock index %d: %w", job.index, err))
 					return
 				}
-				atomic.AddInt32(&changed, 1)
+				n := atomic.AddInt32(&changed, 1)
+				if n%250 == 0 {
+					a.logf("[aws-ebs] uploaded %d non-zero blocks (%.1f MiB)...\n", n, float64(n)*0.5)
+				}
 			}
 		}()
 	}

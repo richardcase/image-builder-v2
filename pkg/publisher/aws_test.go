@@ -137,4 +137,26 @@ func TestAWSEBSDirectPublisherSparseUpload(t *testing.T) {
 	if !aws.ToBool(mEC2.registered.EnaSupport) {
 		t.Errorf("expected EnaSupport=true")
 	}
+	if aws.ToString(mEC2.registered.SriovNetSupport) != "simple" {
+		t.Errorf("expected SriovNetSupport=simple for Non-Nitro compatibility, got %q", aws.ToString(mEC2.registered.SriovNetSupport))
+	}
+	if aws.ToString(mEC2.registered.RootDeviceName) != "/dev/sda1" {
+		t.Errorf("expected RootDeviceName=/dev/sda1, got %q", aws.ToString(mEC2.registered.RootDeviceName))
+	}
+
+	// Verify bootMode: hybrid registers BootMode=uefi-preferred (Nitro UEFI + Non-Nitro Xen BIOS).
+	spec.Spec.OS.BootMode = v1alpha1.BootModeHybrid
+	if _, err := pub.Publish(context.Background(), spec, &osbuilder.BuildResult{
+		Family:      v1alpha1.OSFamilyUbuntu,
+		RawDiskPath: rawDisk,
+	}, v1alpha1.OutputSpec{
+		Type:   v1alpha1.OutputTypeAWSAMI,
+		Target: "us-east-1",
+		Config: map[string]string{"imageName": "capi-ubuntu-2404-hybrid", "appendTimestamp": "true"},
+	}); err != nil {
+		t.Fatalf("hybrid AWS Publish failed: %v", err)
+	}
+	if mEC2.registered.BootMode != ec2types.BootModeValuesUefiPreferred {
+		t.Errorf("expected BootMode=uefi-preferred for hybrid disk, got %v", mEC2.registered.BootMode)
+	}
 }

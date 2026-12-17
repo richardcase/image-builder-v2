@@ -1,0 +1,41 @@
+{
+  "apiVersion": "2024-02-01",
+  "location": "eastus",
+  "name": "win-test",
+  "properties": {
+    "buildTimeoutInMinutes": 90,
+    "customize": [
+      {
+        "inline": [
+          "$ErrorActionPreference = 'Stop'",
+          "Install-WindowsFeature -Name Containers",
+          "# Installs containerd 2.4.3 + Kubernetes v1.37.4 binaries with SHA256 verification"
+        ],
+        "name": "InstallContainerdAndKubernetes",
+        "type": "PowerShell"
+      },
+      {
+        "type": "WindowsRestart"
+      }
+    ],
+    "distribute": [
+      {
+        "galleryImageId": "/subscriptions/SUB_ID/resourceGroups/RG/providers/Microsoft.Compute/galleries/capi/images/windows-2022",
+        "runOutputName": "win-test",
+        "type": "SharedImage"
+      }
+    ],
+    "source": {
+      "offer": "WindowsServer",
+      "publisher": "MicrosoftWindowsServer",
+      "sku": "2022-datacenter-core-g2",
+      "type": "PlatformImage",
+      "version": "latest"
+    },
+    "vmProfile": {
+      "osDiskSizeGB": 50,
+      "vmSize": "Standard_D4s_v5"
+    }
+  },
+  "type": "Microsoft.VirtualMachineImages/imageTemplates"
+}

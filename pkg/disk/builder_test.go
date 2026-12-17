@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"io"
 	"os"
 	"path/filepath"
@@ -156,5 +157,90 @@ func TestBuildGCPTarGzAndOVA(t *testing.T) {
 	}
 	if len(names) != 3 || !strings.HasSuffix(names[0], ".ovf") || !strings.HasSuffix(names[1], ".mf") || !strings.HasSuffix(names[2], ".vmdk") {
 		t.Fatalf("unexpected OVA archive order/entries: %v", names)
+	}
+}
+
+func TestComputeHybridLayoutAndAssembleDisk(t *testing.T) {
+	tmp := t.TempDir()
+
+	bootPath := filepath.Join(tmp, "bios-boot.img")
+	corePath := filepath.Join(tmp, "bios-core.img")
+	espPath := filepath.Join(tmp, "esp.img")
+	rootPath := filepath.Join(tmp, "root.ext4")
+	outRaw := filepath.Join(tmp, "hybrid.raw")
+
+	bootPayload := bytes.Repeat([]byte{0x90}, 512)
+	corePayload := bytes.Repeat([]byte{0xCC}, 32*1024) // 64 sectors
+	espPayload := bytes.Repeat([]byte("E"), 2*1024*1024)
+	rootPayload := bytes.Repeat([]byte("R"), 4*1024*1024)
+
+	for p, b := range map[string][]byte{
+		bootPath: bootPayload,
+		corePath: corePayload,
+		espPath:  espPayload,
+		rootPath: rootPayload,
+	} {
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	layout, err := AssembleHybridDisk(bootPath, corePath, espPath, rootPath, outRaw)
+	if err != nil {
+		t.Fatalf("AssembleHybridDisk failed: %v", err)
+	}
+	if layout.BIOSStart != 2048 || layout.ESPStart != 4096 {
+		t.Fatalf("unexpected hybrid layout sectors: BIOSStart=%d ESPStart=%d", layout.BIOSStart, layout.ESPStart)
+	}
+
+	d, err := diskfs.Open(outRaw, diskfs.WithOpenMode(diskfs.ReadOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	pt, err := d.GetPartitionTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gptTable := pt.(*gpt.Table)
+	if len(gptTable.Partitions) != 3 {
+		t.Fatalf("expected 3 GPT partitions (BIOS, ESP, root), got %d", len(gptTable.Partitions))
+	}
+	if gptTable.Partitions[0].Name != "BIOS" || gptTable.Partitions[1].Name != "ESP" || gptTable.Partitions[2].Name != "root" {
+		t.Fatalf("unexpected partition names: %q, %q, %q", gptTable.Partitions[0].Name, gptTable.Partitions[1].Name, gptTable.Partitions[2].Name)
+	}
+	if gptTable.Partitions[0].Type != gpt.BIOSBoot {
+		t.Fatalf("expected BIOSBoot partition type, got %v", gptTable.Partitions[0].Type)
+	}
+
+	f, err := os.Open(outRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	// Verify Protective MBR is intact AND GRUB boot.img kernel LBA at 0x5c points to BIOSStart (2048).
+	mbr := make([]byte, 512)
+	if _, err := f.ReadAt(mbr, 0); err != nil {
+		t.Fatal(err)
+	}
+	if mbr[510] != 0x55 || mbr[511] != 0xAA || mbr[450] != 0xEE {
+		t.Fatalf("protective MBR damaged: sig=0x%02x%02x type=0x%02x", mbr[510], mbr[511], mbr[450])
+	}
+	if gotLBA := binary.LittleEndian.Uint64(mbr[grubBootKernelSectorOffset : grubBootKernelSectorOffset+8]); gotLBA != layout.BIOSStart {
+		t.Fatalf("expected GRUB boot.img core LBA %d at 0x5c, got %d", layout.BIOSStart, gotLBA)
+	}
+
+	// Verify core.img diskboot blocklist at BIOSStart*512 + 0x1f4 points to BIOSStart+1 with 63 sectors and segment 0x0820.
+	coreSec0 := make([]byte, 512)
+	if _, err := f.ReadAt(coreSec0, int64(layout.BIOSStart*SectorSize)); err != nil {
+		t.Fatal(err)
+	}
+	gotStart := binary.LittleEndian.Uint64(coreSec0[grubDiskbootBlocklistOff : grubDiskbootBlocklistOff+8])
+	gotLen := binary.LittleEndian.Uint16(coreSec0[grubDiskbootBlocklistOff+8 : grubDiskbootBlocklistOff+10])
+	gotSeg := binary.LittleEndian.Uint16(coreSec0[grubDiskbootBlocklistOff+10 : grubDiskbootBlocklistOff+12])
+	if gotStart != layout.BIOSStart+1 || gotLen != 63 || gotSeg != grubCoreLoadSegment {
+		t.Fatalf("unexpected core.img blocklist: start=%d len=%d seg=0x%04x", gotStart, gotLen, gotSeg)
 	}
 }

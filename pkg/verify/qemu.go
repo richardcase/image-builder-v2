@@ -24,6 +24,7 @@ import (
 type BootOptions struct {
 	DiskPath    string
 	OSFamily    string
+	Firmware    string // "uefi" (default) or "bios" (Legacy SeaBIOS, simulates AWS Non-Nitro Xen HVM)
 	Timeout     time.Duration
 	KeepRunning bool
 	SSHKey      string // Path to public key file (supports ~/) or inline public key ("ssh-ed25519 ...")
@@ -82,9 +83,21 @@ func VerifyBootQEMU(ctx context.Context, opts BootOptions) (*BootResult, error) 
 	if timeout <= 0 {
 		timeout = 3 * time.Minute
 	}
-	ovmfPath, err := findOVMFCode()
-	if err != nil {
-		return nil, err
+	firmware := strings.ToLower(strings.TrimSpace(opts.Firmware))
+	if firmware == "" {
+		firmware = "uefi"
+	}
+	var ovmfPath string
+	switch firmware {
+	case "uefi":
+		ovmfPath, err = findOVMFCode()
+		if err != nil {
+			return nil, err
+		}
+	case "bios":
+		// Use QEMU's built-in SeaBIOS Legacy BIOS firmware (no pflash UEFI).
+	default:
+		return nil, fmt.Errorf("unsupported --firmware %q (supported: uefi, bios)", opts.Firmware)
 	}
 
 	sshUser := opts.SSHUser
@@ -139,10 +152,12 @@ func VerifyBootQEMU(ctx context.Context, opts BootOptions) (*BootResult, error) 
 		"-smp", "2",
 		"-nographic",
 		"-no-reboot",
-		"-drive", fmt.Sprintf("if=pflash,format=raw,readonly=on,file=%s", ovmfPath),
 		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio", overlayDisk),
 		"-netdev", netdevArg,
 		"-device", "virtio-net-pci,netdev=net0",
+	}
+	if firmware == "uefi" {
+		args = append(args, "-drive", fmt.Sprintf("if=pflash,format=raw,readonly=on,file=%s", ovmfPath))
 	}
 
 	if osFamily == v1alpha1.OSFamilyFlatcar {

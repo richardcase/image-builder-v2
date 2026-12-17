@@ -42,10 +42,12 @@ jobs:
           ./bin/image-builder inspect --artifact ./out/flatcar-kubernetes-v1.37.4.raw -f examples/flatcar-sysext-qemu.yaml
           ./bin/image-builder build -f examples/flatcar-sysext-arm64.yaml
           ./bin/image-builder inspect --artifact ./out/flatcar-kubernetes-v1.37.4-arm64.raw -f examples/flatcar-sysext-arm64.yaml
-      - name: Build & inspect Ubuntu 24.04 UEFI qcow2 + SPDX SBOM
+      - name: Build & inspect Ubuntu 24.04 UEFI + Hybrid (Nitro & Non-Nitro) qcow2 + SPDX SBOM
         run: |
           ./bin/image-builder build -f examples/ubuntu-2404-qemu.yaml
           ./bin/image-builder inspect --artifact ./out/ubuntu-2404-v1.37.4.qcow2 -f examples/ubuntu-2404-qemu.yaml
+          ./bin/image-builder build -f examples/ubuntu-2404-hybrid-qemu.yaml
+          ./bin/image-builder inspect --artifact ./out/ubuntu-2404-hybrid-v1.37.4.qcow2 -f examples/ubuntu-2404-hybrid-qemu.yaml
       - name: Build & inspect CentOS Stream 9 bootc OCI + SPDX SBOM
         run: |
           ./bin/image-builder build -f examples/centos-bootc-oci.yaml

@@ -139,6 +139,9 @@ fi
 if [ -e /usr/lib/systemd/system/systemd-resolved.service ]; then
   ln -sf /usr/lib/systemd/system/systemd-resolved.service /etc/systemd/system/multi-user.target.wants/systemd-resolved.service
 fi
+if [ -e /usr/lib/systemd/system/systemd-networkd.service ]; then
+  ln -sf /usr/lib/systemd/system/systemd-networkd.service /etc/systemd/system/multi-user.target.wants/systemd-networkd.service
+fi
 if [ -e /usr/lib/systemd/system/serial-getty@.service ]; then
   mkdir -p /etc/systemd/system/getty.target.wants
   ln -sf /usr/lib/systemd/system/serial-getty@.service /etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service

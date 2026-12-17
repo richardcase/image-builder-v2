@@ -37,8 +37,25 @@ menuentry "Kubernetes Node (image-builder v2)" {
 }
 `
 
+const grubBIOSConfigTemplate = `insmod biosdisk
+insmod part_gpt
+insmod ext2
+insmod search_label
+insmod linux
+insmod serial
+insmod terminal
+serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1
+terminal_input console serial
+terminal_output console serial
+search --no-floppy --label --set=root root
+linux /boot/vmlinuz root=LABEL=root rw console=tty0 console=ttyS0,115200n8 net.ifnames=0
+initrd /boot/initrd.img
+boot
+`
+
 // BuildUEFIRawFromRootfs takes an assembled Linux rootfs LLB state, uses a rootless BuildKit helper
-// stage to create esp.img (FAT32 + standalone GRUB EFI) and root.ext4 (mke2fs -d), and stitches
+// stage to create esp.img (FAT32 + standalone GRUB EFI), optional GRUB i386-pc BIOS boot images
+// (when spec.Spec.OS.BootMode == "hybrid" on amd64), and root.ext4 (mke2fs -d), and stitches
 // them into a GPT raw disk image at outRawPath.
 func BuildUEFIRawFromRootfs(
 	ctx context.Context,
@@ -51,33 +68,53 @@ func BuildUEFIRawFromRootfs(
 ) (PartitionLayout, error) {
 	arch := spec.Spec.OS.Arch
 	plat := ocispecs.Platform{OS: "linux", Architecture: arch}
+	hybridBIOS := spec.Spec.OS.BootMode == v1alpha1.BootModeHybrid && arch == v1alpha1.ArchAMD64
 
 	rootMB, err := parseDiskSizeMB(spec.Spec.OS.DiskSize)
 	if err != nil {
 		return PartitionLayout{}, err
 	}
-	// Reserve 140 MiB for ESP + GPT alignment overhead.
+	// Reserve 144 MiB for BIOS Boot + ESP + GPT alignment overhead.
 	if rootMB > 256 {
-		rootMB -= 140
+		rootMB -= 144
 	}
 
-	grubPkg := "grub-efi-amd64-bin"
+	grubPkgs := "grub-efi-amd64-bin"
 	grubTarget := "x86_64-efi"
 	efiBootName := "BOOTX64.EFI"
 	if arch == v1alpha1.ArchARM64 {
-		grubPkg = "grub-efi-arm64-bin"
+		grubPkgs = "grub-efi-arm64-bin"
 		grubTarget = "arm64-efi"
 		efiBootName = "BOOTAA64.EFI"
+	} else if hybridBIOS {
+		grubPkgs = "grub-efi-amd64-bin grub-pc-bin"
 	}
 
 	tools := llb.Image(diskToolsBaseImage, llb.Platform(plat)).
 		Run(
 			llb.Args([]string{
 				"/bin/sh", "-c",
-				fmt.Sprintf("set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends e2fsprogs dosfstools mtools grub-common %s && rm -rf /var/lib/apt/lists/*", grubPkg),
+				fmt.Sprintf("set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends e2fsprogs dosfstools mtools grub-common %s && rm -rf /var/lib/apt/lists/*", grubPkgs),
 			}),
-			llb.WithCustomName("disk-tools: install e2fsprogs, mtools, grub-efi"),
+			llb.WithCustomName("disk-tools: install e2fsprogs, mtools, "+grubPkgs),
 		).Root()
+
+	biosSnippet := ""
+	if hybridBIOS {
+		biosSnippet = fmt.Sprintf(`
+# Build Legacy BIOS GRUB i386-pc core.img + boot.img for hybrid UEFI+BIOS (AWS Non-Nitro Xen HVM)
+cat <<'EOF' > /tmp/grub/grub-bios.cfg
+%s
+EOF
+cp /usr/lib/grub/i386-pc/boot.img /out/bios-boot.img
+grub-mkimage \
+  --format=i386-pc \
+  --config=/tmp/grub/grub-bios.cfg \
+  --output=/out/bios-core.img \
+  --prefix="" \
+  biosdisk part_gpt ext2 search search_label linux serial terminal
+`, grubBIOSConfigTemplate)
+	}
 
 	mkScript := fmt.Sprintf(`set -euo pipefail
 mkdir -p /tmp/grub /out
@@ -100,15 +137,15 @@ mkfs.vfat -F 32 -n ESP /out/esp.img
 mmd -i /out/esp.img ::/EFI ::/EFI/BOOT
 mcopy -i /out/esp.img /tmp/%s ::/EFI/BOOT/%s
 mcopy -i /out/esp.img /tmp/grub/grub.cfg ::/EFI/BOOT/grub.cfg
-
+%s
 # Create ext4 root filesystem directly from /rootfs (no mount / no losetup!)
 mke2fs -t ext4 -d /rootfs -L root -O ^metadata_csum_seed -m 1 /out/root.ext4 %dM
-`, grubConfigTemplate, grubTarget, efiBootName, efiBootName, efiBootName, rootMB)
+`, grubConfigTemplate, grubTarget, efiBootName, efiBootName, efiBootName, biosSnippet, rootMB)
 
 	partState := tools.Run(
 		llb.Args([]string{"/bin/bash", "-c", mkScript}),
 		llb.AddMount("/rootfs", rootfs, llb.Readonly),
-		llb.WithCustomName(fmt.Sprintf("disk-materialize: build ESP + %dMiB ext4 rootfs (rootless)", rootMB)),
+		llb.WithCustomName(fmt.Sprintf("disk-materialize: build %s ESP + %dMiB ext4 rootfs (rootless)", spec.Spec.OS.BootMode, rootMB)),
 	).AddMount("/out", llb.Scratch())
 
 	partDir := filepath.Join(workDir, "partitions")
@@ -121,6 +158,16 @@ mke2fs -t ext4 -d /rootfs -L root -O ^metadata_csum_seed -m 1 /out/root.ext4 %dM
 
 	if err := os.MkdirAll(filepath.Dir(outRawPath), 0o755); err != nil {
 		return PartitionLayout{}, err
+	}
+
+	if hybridBIOS {
+		return AssembleHybridDisk(
+			filepath.Join(partDir, "bios-boot.img"),
+			filepath.Join(partDir, "bios-core.img"),
+			filepath.Join(partDir, "esp.img"),
+			filepath.Join(partDir, "root.ext4"),
+			outRawPath,
+		)
 	}
 
 	return AssembleUEFIDisk(

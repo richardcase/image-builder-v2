@@ -236,9 +236,9 @@ To solve the key question raised in [#1633](https://github.com/kubernetes-sigs/i
    - `pkg/disk` allocates `disk.raw`, writes aligned GPT partition entries (Partition 1: EFI System Partition `C12A7328-...`, Partition 2: Linux Filesystem `0FC63DAF-...` labeled `root`) using `go-diskfs`, and copies `esp.img` and `root.ext4` directly into their exact sector offsets.
 3. **Format Conversion:**
    - Converts `disk.raw` to `qcow2`, fixed `vhd` (1 MiB aligned for Azure), `vmdk`/OVA, or `disk.raw.tar.gz` (GCP) via `qemu-img` (local or containerized).
-4. **Boot Mode Evolution:**
-   - Phase 1 defaults to **UEFI (`uefi`)**, which is natively supported by AWS Nitro/Graviton, Azure Gen2, GCP Shielded VM, vSphere, OpenStack, and QEMU/OVMF.
-   - A follow-up `bootMode: hybrid` option adds a 1 MiB BIOS Boot Partition (`EF02`) + GRUB BIOS core image for legacy BIOS environments.
+4. **Boot Mode Support (Nitro UEFI + Non-Nitro Legacy BIOS):**
+   - Supports both **`uefi`** (GPT + FAT32 ESP + ext4 `root`) and **`hybrid`** (GPT + 1 MiB BIOS Boot Partition `EF02` + FAT32 ESP + ext4 `root`, with pure-Go GRUB2 `i386-pc` `boot.img`/`core.img` LBA patching — **zero `losetup`, zero `sudo`**).
+   - `bootMode: hybrid` registers AWS AMIs with `BootMode: uefi-preferred`, `EnaSupport: true`, and `SriovNetSupport: "simple"`, enabling a single AMI to boot natively via UEFI on AWS Nitro (`t3`/`m5`/`c5`/`m6i`) and via Legacy BIOS on AWS Non-Nitro Xen HVM (`t2`/`m4`/`c4`/`r4`).
 
 ---
 
@@ -378,7 +378,8 @@ All results below were measured live on a standard Linux `amd64` workstation (Do
 | **Flatcar `amd64` `sysext`** (`flatcar-sysext-qemu.yaml`) | `5.3s` | `flatcar-kubernetes-v1.37.4.raw` (114 MiB) + SPDX-2.3 | **8/8 PASS** | Verified via baked disk below |
 | **Flatcar `arm64` cross-build on `amd64`** (`flatcar-sysext-arm64.yaml`) | `24.1s` (zero binfmt!) | `flatcar-kubernetes-v1.37.4-arm64.raw` + SPDX-2.3 | **11/11 PASS** (`ARCHITECTURE=arm64`, ELF `ARM aarch64`) | Native host-arch helper + `arm64` binaries |
 | **Flatcar offline-baked `qcow2`** (`flatcar-baked-qemu.yaml`) | `1m44s` (incl. vendor DL) | `flatcar-v1.37.4.qcow2` + SPDX-2.3 | Verified | **PASS** (`verify-boot --os flatcar`, Ignition + `systemd-sysext` live merge: `containerd=active`, `kubeadm=v1.37.4`, `kubelet=v1.37.4`) |
-| **Ubuntu 24.04 UEFI `qcow2`** (`ubuntu-2404-qemu.yaml`) | `26.1s` (`13.4s` cached) | `ubuntu-2404-v1.37.4.qcow2` (828 MiB) + SPDX-2.3 (221 pkgs) | **22/22 PASS** (incl. EC2 `ena`/`nvme` + `Ec2` cloud-init) | **PASS** (`verify-boot --os ubuntu`, `4.34s` boot + interactive SSH) |
+| **Ubuntu 24.04 UEFI `qcow2`** (`ubuntu-2404-qemu.yaml`) | `26.1s` (`13.4s` cached) | `ubuntu-2404-v1.37.4.qcow2` (828 MiB) + SPDX-2.3 (221 pkgs) | **22/22 PASS** (incl. EC2 Nitro + Non-Nitro drivers) | **PASS** (`verify-boot --os ubuntu`, `4.34s` boot + interactive SSH) |
+| **Ubuntu 24.04 Hybrid UEFI+BIOS `qcow2`** (`ubuntu-2404-hybrid-qemu.yaml`) | `33.9s` | `ubuntu-2404-hybrid-v1.37.4.qcow2` (BIOS `EF02` + ESP + `root`, pure-Go GRUB MBR patch) + SPDX-2.3 | **24/24 PASS** (`BIOS` + MBR + `ena`/`nvme`/`xen-blkfront`/`xen-netfront`/`ixgbevf`) | **PASS on BOTH `--firmware uefi` (Nitro) AND `--firmware bios` (Non-Nitro SeaBIOS, `5.85s`)** |
 | **Ubuntu 24.04 Multi-Cloud Fan-Out** (`ubuntu-2404-multicloud.yaml`) | Single rootfs build | `qcow2` (828 MiB), Azure `vhd` (4.0 GiB), vSphere `ova` (341 MiB), GCP `tar.gz` (369 MiB) + 4× SPDX-2.3 | **22/22 PASS** | Proves "build rootfs once, emit every cloud format" |
 | **Ubuntu 24.04 Air-Gap (`prepullImages: true`)** (`ubuntu-2404-airgap-qemu.yaml`) | `30.2s` | `ubuntu-2404-airgap-v1.37.4.qcow2` + 7 pre-pulled `v1.37.4` OCI images (141.4 MiB) + SPDX-2.3 (228 pkgs) | **24/24 PASS** | **PASS** (7 `registry.k8s.io/*` images verified in `containerd` *before* `kubeadm init`) |
 | **Ubuntu 24.04 Customizations** (`ubuntu-2404-oci-custom.yaml`) | `38.2s` | `ubuntu-2404-custom-v1.37.4.qcow2` (`type: oci` + `packages` + `file`) + SPDX-2.3 (224 pkgs) | **22/22 PASS** | Proves bounded user extensibility |

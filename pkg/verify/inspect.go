@@ -258,14 +258,21 @@ func inspectDiskImage(ctx context.Context, path string, spec *v1alpha1.ImageBuil
 		return report, nil
 	}
 
-	var espPart, rootPart *gpt.Partition
+	var biosPart, espPart, rootPart *gpt.Partition
 	for _, p := range gptTable.Partitions {
 		switch p.Name {
+		case "BIOS":
+			biosPart = p
 		case "ESP", "EFI-SYSTEM":
 			espPart = p
 		case "root", "ROOT":
 			rootPart = p
 		}
+	}
+	if spec.Spec.OS.BootMode == v1alpha1.BootModeHybrid {
+		report.add("disk.partition.BIOS", biosPart != nil && biosPart.Type == gpt.BIOSBoot, "BIOS Boot Partition (EF02) present for Non-Nitro Legacy BIOS")
+		mbrOK := hasHybridMBRBootCode(rawPath)
+		report.add("disk.mbr.biosBootCode", mbrOK, "Protective MBR (0x55AA) + GRUB BIOS bootstrap code in LBA 0")
 	}
 	report.add("disk.partition.ESP", espPart != nil, "UEFI System Partition present")
 	report.add("disk.partition.root", rootPart != nil, "Root filesystem partition present")
@@ -317,8 +324,8 @@ debugfs -R "cat /etc/cloud/cloud.cfg.d/99-image-builder.cfg" /in/root.ext4 2>/de
 echo "===EC2DRIVERS==="
 KVER=$(debugfs -R "ls -p /usr/lib/modules" /in/root.ext4 2>/dev/null | awk -F/ 'NF>5 && $6 !~ /^\.\.?$/ && $6 != "" {print $6; exit}')
 if [ -n "$KVER" ]; then
-  debugfs -R "cat /usr/lib/modules/${KVER}/modules.dep" /in/root.ext4 2>/dev/null | grep -E '(ena|nvme)\.ko' || true
-  debugfs -R "cat /usr/lib/modules/${KVER}/modules.builtin" /in/root.ext4 2>/dev/null | grep -E '(ena|nvme)\.ko' || true
+  debugfs -R "cat /usr/lib/modules/${KVER}/modules.dep" /in/root.ext4 2>/dev/null | grep -E '(ena|nvme|ixgbevf|xen[-_]blkfront|xen[-_]netfront)\.ko' || true
+  debugfs -R "cat /usr/lib/modules/${KVER}/modules.builtin" /in/root.ext4 2>/dev/null | grep -E '(ena|nvme|ixgbevf|xen[-_]blkfront|xen[-_]netfront)\.ko' || true
 fi
 `)
 
@@ -375,7 +382,12 @@ fi
 		report.add("cloudinit.ec2Datasource", strings.Contains(cloudInitSec, "Ec2"), "cloud-init datasource_list includes Ec2")
 		hasENA := strings.Contains(ec2Sec, "ena.ko")
 		hasNVMe := strings.Contains(ec2Sec, "nvme.ko")
-		report.add("kernel.ec2Drivers", hasENA && hasNVMe, fmt.Sprintf("EC2 Nitro drivers present (ena=%v, nvme=%v)", hasENA, hasNVMe))
+		hasXenBlk := strings.Contains(ec2Sec, "xen-blkfront.ko") || strings.Contains(ec2Sec, "xen_blkfront.ko")
+		hasXenNet := strings.Contains(ec2Sec, "xen-netfront.ko") || strings.Contains(ec2Sec, "xen_netfront.ko")
+		hasIxgbevf := strings.Contains(ec2Sec, "ixgbevf.ko")
+		report.add("kernel.ec2Drivers", hasENA && hasNVMe && hasXenBlk && hasXenNet && hasIxgbevf,
+			fmt.Sprintf("EC2 Nitro+Non-Nitro drivers (ena=%v, nvme=%v, xen-blkfront=%v, xen-netfront=%v, ixgbevf=%v)",
+				hasENA, hasNVMe, hasXenBlk, hasXenNet, hasIxgbevf))
 	}
 
 	if spec.Spec.Kubernetes.PrepullImages {
@@ -415,4 +427,25 @@ func extractPartition(srcPath, dstPath string, offset, length int64) error {
 	defer dst.Close()
 	_, err = io.CopyN(dst, src, length)
 	return err
+}
+
+func hasHybridMBRBootCode(rawPath string) bool {
+	f, err := os.Open(rawPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	mbr := make([]byte, 512)
+	if _, err := io.ReadFull(f, mbr); err != nil {
+		return false
+	}
+	if mbr[510] != 0x55 || mbr[511] != 0xAA || mbr[450] != 0xEE {
+		return false
+	}
+	for _, b := range mbr[:440] {
+		if b != 0 {
+			return true
+		}
+	}
+	return false
 }

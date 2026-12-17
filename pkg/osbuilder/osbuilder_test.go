@@ -90,7 +90,7 @@ func TestRegistryAndLLBGraphs(t *testing.T) {
 		t.Fatalf("marshal flatcar LLB failed: %v", err)
 	}
 
-	// Windows stub contract
+	// Windows OSBuilder contract: aws-ami renders recipes for EC2 Image Builder; local qcow2 returns ErrWindowsNotImplemented.
 	winSpec := &v1alpha1.ImageBuildSpec{
 		Metadata: v1alpha1.ObjectMeta{Name: "win-test"},
 		Spec: v1alpha1.BuildSpecConfig{
@@ -100,8 +100,13 @@ func TestRegistryAndLLBGraphs(t *testing.T) {
 		},
 	}
 	winSpec.Default()
-	_, err = win.Build(ctx, osbuilder.BuildDeps{}, winSpec)
+	winRes, err := win.Build(ctx, osbuilder.BuildDeps{WorkDir: t.TempDir()}, winSpec)
+	if err != nil || winRes.PrimaryKind != osbuilder.ArtifactRecipeDir {
+		t.Fatalf("expected windows aws-ami build to return recipe dir, got res=%+v err=%v", winRes, err)
+	}
+	winSpec.Spec.Outputs = []v1alpha1.OutputSpec{{Type: v1alpha1.OutputTypeQCOW2, Target: "./out/win.qcow2"}}
+	_, err = win.Build(ctx, osbuilder.BuildDeps{WorkDir: t.TempDir()}, winSpec)
 	if !errors.Is(err, windows.ErrWindowsNotImplemented) {
-		t.Fatalf("expected ErrWindowsNotImplemented, got %v", err)
+		t.Fatalf("expected ErrWindowsNotImplemented for qcow2, got %v", err)
 	}
 }
