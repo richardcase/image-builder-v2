@@ -9,9 +9,24 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/yaml"
+
 	"sigs.k8s.io/image-builder-v2/pkg/api/v1alpha1"
 	"sigs.k8s.io/image-builder-v2/pkg/osbuilder"
 )
+
+type awstoeDocument struct {
+	Name          string  `json:"name"`
+	SchemaVersion float64 `json:"schemaVersion"`
+	Phases        []struct {
+		Name  string `json:"name"`
+		Steps []struct {
+			Name   string         `json:"name"`
+			Action string         `json:"action"`
+			Inputs map[string]any `json:"inputs"`
+		} `json:"steps"`
+	} `json:"phases"`
+}
 
 func TestWindowsRecipeGeneration(t *testing.T) {
 	spec := &v1alpha1.ImageBuildSpec{
@@ -36,6 +51,16 @@ func TestWindowsRecipeGeneration(t *testing.T) {
 	compBytes, err := os.ReadFile(filepath.Join(res.RecipeDirPath, "ec2-image-builder-component.yaml"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var doc awstoeDocument
+	if err := yaml.Unmarshal(compBytes, &doc); err != nil {
+		t.Fatalf("EC2 Image Builder component YAML is invalid: %v\n%s", err, string(compBytes))
+	}
+	if doc.SchemaVersion != 1.0 || len(doc.Phases) != 2 || doc.Phases[0].Name != "build" || doc.Phases[1].Name != "validate" {
+		t.Fatalf("unexpected AWSTOE component structure: %+v", doc)
+	}
+	if len(doc.Phases[0].Steps) != 4 || doc.Phases[0].Steps[1].Action != "Reboot" {
+		t.Fatalf("expected 4 build steps with Reboot at index 1, got %+v", doc.Phases[0].Steps)
 	}
 	compStr := string(compBytes)
 	for _, want := range []string{"v1.37.4", "2.4.3", "SHA256", "kubelet.exe", "containerd.exe", "action: Reboot", `C:\Temp`, "crictl SHA256 mismatch"} {

@@ -99,9 +99,12 @@ func (b *Builder) Build(_ context.Context, deps osbuilder.BuildDeps, spec *v1alp
 }
 
 // RenderEC2ImageBuilderComponent renders an AWS EC2 Image Builder v1.0 component YAML that installs
-// containerd and Kubernetes binaries on Windows Server with SHA256 verification and Sysprep — zero Packer.
+// containerd and Kubernetes binaries on Windows Server with SHA256 verification — zero Packer.
+// Each PowerShell step uses a YAML literal block scalar ("- |") so PowerShell operators like "&",
+// quotes, colons, and "$" are never misinterpreted by AWS's YAML parser.
 func RenderEC2ImageBuilderComponent(spec *v1alpha1.ImageBuildSpec) string {
 	k8sVer := spec.Spec.Kubernetes.Version
+	k8sSlug := strings.ReplaceAll(strings.TrimPrefix(k8sVer, "v"), ".", "-")
 	ctrdVer := spec.Spec.Runtime.Version
 	crictlVer := spec.Spec.Runtime.CrictlVersion
 	arch := spec.Spec.OS.Arch
@@ -116,60 +119,72 @@ phases:
         action: ExecutePowerShell
         inputs:
           commands:
-            - $ErrorActionPreference = 'Stop'
-            - Install-WindowsFeature -Name Containers
+            - |
+              $ErrorActionPreference = 'Stop'
+              Install-WindowsFeature -Name Containers
       - name: RebootAfterContainersFeature
         action: Reboot
+        inputs:
+          delaySeconds: 60
       - name: InstallContainerd
         action: ExecutePowerShell
         inputs:
           commands:
-            - $ErrorActionPreference = 'Stop'
-            - New-Item -ItemType Directory -Force -Path C:\Temp, 'C:\Program Files\containerd', C:\k | Out-Null
-            - $url = 'https://github.com/containerd/containerd/releases/download/v%s/containerd-%s-windows-%s.tar.gz'
-            - Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile C:\Temp\containerd.tar.gz
-            - Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256sum" -OutFile C:\Temp\containerd.sha256
-            - $expected = (Get-Content C:\Temp\containerd.sha256).Split(' ')[0].Trim()
-            - $actual = (Get-FileHash C:\Temp\containerd.tar.gz -Algorithm SHA256).Hash.ToLower()
-            - if ($actual -ne $expected.ToLower()) { throw "containerd SHA256 mismatch" }
-            - tar.exe -xzf C:\Temp\containerd.tar.gz -C 'C:\Program Files\containerd' --strip-components=1
-            - & 'C:\Program Files\containerd\containerd.exe' config default | Out-File -FilePath 'C:\Program Files\containerd\config.toml' -Encoding ascii
-            - & 'C:\Program Files\containerd\containerd.exe' --register-service
-            - Start-Service containerd
+            - |
+              $ErrorActionPreference = 'Stop'
+              $ProgressPreference = 'SilentlyContinue'
+              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+              New-Item -ItemType Directory -Force -Path C:\Temp, 'C:\Program Files\containerd', C:\k | Out-Null
+              $url = 'https://github.com/containerd/containerd/releases/download/v%s/containerd-%s-windows-%s.tar.gz'
+              Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile C:\Temp\containerd.tar.gz
+              Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256sum" -OutFile C:\Temp\containerd.sha256
+              $expected = ((Get-Content -Raw C:\Temp\containerd.sha256).Trim() -split '\s+')[0].ToLower()
+              $actual = (Get-FileHash C:\Temp\containerd.tar.gz -Algorithm SHA256).Hash.ToLower()
+              if ($actual -ne $expected) { throw "containerd SHA256 mismatch: expected $expected got $actual" }
+              tar.exe -xzf C:\Temp\containerd.tar.gz -C 'C:\Program Files\containerd' --strip-components=1
+              & 'C:\Program Files\containerd\containerd.exe' config default | Out-File -FilePath 'C:\Program Files\containerd\config.toml' -Encoding ascii
+              & 'C:\Program Files\containerd\containerd.exe' --register-service
+              Start-Service containerd
       - name: InstallKubernetesBinaries
         action: ExecutePowerShell
         inputs:
           commands:
-            - $ErrorActionPreference = 'Stop'
-            - New-Item -ItemType Directory -Force -Path C:\Temp, C:\k | Out-Null
-            - foreach ($bin in @('kubelet.exe', 'kubeadm.exe', 'kubectl.exe')) {
-                $u = "https://dl.k8s.io/release/%s/bin/windows/%s/$bin";
-                Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile "C:\k\$bin";
-                $exp = (Invoke-WebRequest -UseBasicParsing -Uri "$u.sha256").Content.Trim().ToLower();
-                $act = (Get-FileHash "C:\k\$bin" -Algorithm SHA256).Hash.ToLower();
-                if ($act -ne $exp) { throw "$bin SHA256 mismatch" }
+            - |
+              $ErrorActionPreference = 'Stop'
+              $ProgressPreference = 'SilentlyContinue'
+              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+              New-Item -ItemType Directory -Force -Path C:\Temp, C:\k | Out-Null
+              foreach ($bin in @('kubelet.exe', 'kubeadm.exe', 'kubectl.exe')) {
+                $u = "https://dl.k8s.io/release/%s/bin/windows/%s/$bin"
+                Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile "C:\k\$bin"
+                Invoke-WebRequest -UseBasicParsing -Uri "$u.sha256" -OutFile "C:\Temp\$bin.sha256"
+                $exp = ((Get-Content -Raw "C:\Temp\$bin.sha256").Trim() -split '\s+')[0].ToLower()
+                $act = (Get-FileHash "C:\k\$bin" -Algorithm SHA256).Hash.ToLower()
+                if ($act -ne $exp) { throw "$bin SHA256 mismatch: expected $exp got $act" }
               }
-            - $cUrl = 'https://github.com/kubernetes-sigs/cri-tools/releases/download/v%s/crictl-v%s-windows-%s.tar.gz'
-            - Invoke-WebRequest -UseBasicParsing -Uri $cUrl -OutFile C:\Temp\crictl.tar.gz
-            - $cExp = (Invoke-WebRequest -UseBasicParsing -Uri "$cUrl.sha256").Content.Split(' ')[0].Trim().ToLower()
-            - $cAct = (Get-FileHash C:\Temp\crictl.tar.gz -Algorithm SHA256).Hash.ToLower()
-            - if ($cAct -ne $cExp) { throw "crictl SHA256 mismatch" }
-            - tar.exe -xzf C:\Temp\crictl.tar.gz -C C:\k
-            - $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-            - '[Environment]::SetEnvironmentVariable("Path", "$machinePath;C:\k;C:\Program Files\containerd", "Machine")'
-            - Remove-Item -Recurse -Force C:\Temp -ErrorAction SilentlyContinue
+              $cUrl = 'https://github.com/kubernetes-sigs/cri-tools/releases/download/v%s/crictl-v%s-windows-%s.tar.gz'
+              Invoke-WebRequest -UseBasicParsing -Uri $cUrl -OutFile C:\Temp\crictl.tar.gz
+              Invoke-WebRequest -UseBasicParsing -Uri "$cUrl.sha256" -OutFile C:\Temp\crictl.sha256
+              $cExp = ((Get-Content -Raw C:\Temp\crictl.sha256).Trim() -split '\s+')[0].ToLower()
+              $cAct = (Get-FileHash C:\Temp\crictl.tar.gz -Algorithm SHA256).Hash.ToLower()
+              if ($cAct -ne $cExp) { throw "crictl SHA256 mismatch: expected $cExp got $cAct" }
+              tar.exe -xzf C:\Temp\crictl.tar.gz -C C:\k
+              $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+              [Environment]::SetEnvironmentVariable('Path', "$machinePath;C:\k;C:\Program Files\containerd", 'Machine')
+              Remove-Item -Recurse -Force C:\Temp -ErrorAction SilentlyContinue
   - name: validate
     steps:
       - name: VerifyInstall
         action: ExecutePowerShell
         inputs:
           commands:
-            - $ErrorActionPreference = 'Stop'
-            - & 'C:\k\kubeadm.exe' version -o short
-            - & 'C:\k\kubelet.exe' --version
-            - $svc = (Get-Service containerd).Status
-            - if ($svc -ne 'Running') { throw "containerd service not running: $svc" }
-`, spec.Spec.OS.Version, strings.TrimPrefix(k8sVer, "v"), ctrdVer, crictlVer, k8sVer, ctrdVer, ctrdVer, arch, k8sVer, arch, crictlVer, crictlVer, arch)
+            - |
+              $ErrorActionPreference = 'Stop'
+              & 'C:\k\kubeadm.exe' version -o short
+              & 'C:\k\kubelet.exe' --version
+              $svc = (Get-Service containerd).Status
+              if ($svc -ne 'Running') { throw "containerd service not running: $svc" }
+`, spec.Spec.OS.Version, k8sSlug, ctrdVer, crictlVer, k8sVer, ctrdVer, ctrdVer, arch, k8sVer, arch, crictlVer, crictlVer, arch)
 }
 
 // RenderEC2ImageBuilderRecipeJSON renders an AWS EC2 Image Builder ImageRecipe JSON targeting Windows Server.
