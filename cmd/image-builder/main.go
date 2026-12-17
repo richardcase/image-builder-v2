@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -97,6 +98,7 @@ func newBuildCmd() *cobra.Command {
 		buildkitAddr string
 		cacheFrom    []string
 		cacheTo      []string
+		cliLabels    []string
 	)
 
 	cmd := &cobra.Command{
@@ -109,6 +111,12 @@ func newBuildCmd() *cobra.Command {
 			spec, err := v1alpha1.LoadFromFile(specPath)
 			if err != nil {
 				return err
+			}
+
+			if len(cliLabels) > 0 {
+				if err := applyCLILabels(spec, cliLabels); err != nil {
+					return err
+				}
 			}
 
 			osReg := defaultOSRegistry()
@@ -184,8 +192,30 @@ func newBuildCmd() *cobra.Command {
 	cmd.Flags().StringVar(&buildkitAddr, "buildkit-host", "", "BuildKit address (defaults to BUILDKIT_HOST or local Docker Engine BuildKit)")
 	cmd.Flags().StringSliceVar(&cacheFrom, "cache-from", nil, "BuildKit registry cache import refs")
 	cmd.Flags().StringSliceVar(&cacheTo, "cache-to", nil, "BuildKit registry cache export refs")
+	cmd.Flags().StringArrayVarP(&cliLabels, "label", "l", nil, "Custom label/tag in key=value form (repeatable; overrides spec/output labels on AMIs, OCI images, and manifests)")
 	_ = cmd.MarkFlagRequired("file")
 	return cmd
+}
+
+func applyCLILabels(spec *v1alpha1.ImageBuildSpec, pairs []string) error {
+	if spec.Metadata.Labels == nil {
+		spec.Metadata.Labels = map[string]string{}
+	}
+	for _, raw := range pairs {
+		k, v, ok := strings.Cut(raw, "=")
+		k = strings.TrimSpace(k)
+		if !ok || k == "" {
+			return fmt.Errorf("invalid --label %q (expected key=value with non-empty key)", raw)
+		}
+		spec.Metadata.Labels[k] = v
+		for i := range spec.Spec.Outputs {
+			if spec.Spec.Outputs[i].Labels == nil {
+				spec.Spec.Outputs[i].Labels = map[string]string{}
+			}
+			spec.Spec.Outputs[i].Labels[k] = v
+		}
+	}
+	return nil
 }
 
 func newInspectCmd() *cobra.Command {

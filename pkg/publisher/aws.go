@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -164,17 +165,22 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 	}
 	desc := fmt.Sprintf("Kubernetes %s (%s %s %s %s) built by image-builder v2", spec.Spec.Kubernetes.Version, spec.Spec.OS.Family, spec.Spec.OS.Version, spec.Spec.OS.Arch, spec.Spec.OS.BootMode)
 
+	// Compute merged tags (defaults < metadata.labels < outputs[].labels < CLI --label).
+	labels := spec.EffectiveLabels(output, map[string]string{
+		"Name":               imageName,
+		"image-builder-v2":   "true",
+		"kubernetes-version": spec.Spec.Kubernetes.Version,
+		"os-family":          spec.Spec.OS.Family,
+		"os-version":         spec.Spec.OS.Version,
+		"boot-mode":          spec.Spec.OS.BootMode,
+	})
+
 	// 1. Start EBS Direct Snapshot.
 	a.logf("[aws-ebs] starting %d GiB snapshot in %s for %s...\n", volumeGiB, region, imageName)
 	startOut, err := ebsCli.StartSnapshot(ctx, &ebs.StartSnapshotInput{
 		VolumeSize:  aws.Int64(volumeGiB),
 		Description: aws.String(desc),
-		Tags: []ebstypes.Tag{
-			{Key: aws.String("Name"), Value: aws.String(imageName)},
-			{Key: aws.String("image-builder-v2"), Value: aws.String("true")},
-			{Key: aws.String("kubernetes-version"), Value: aws.String(spec.Spec.Kubernetes.Version)},
-			{Key: aws.String("os-family"), Value: aws.String(spec.Spec.OS.Family)},
-		},
+		Tags:        toEBSTags(labels),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ebs StartSnapshot: %w", err)
@@ -238,13 +244,7 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 		TagSpecifications: []ec2types.TagSpecification{
 			{
 				ResourceType: ec2types.ResourceTypeImage,
-				Tags: []ec2types.Tag{
-					{Key: aws.String("Name"), Value: aws.String(imageName)},
-					{Key: aws.String("image-builder-v2"), Value: aws.String("true")},
-					{Key: aws.String("kubernetes-version"), Value: aws.String(spec.Spec.Kubernetes.Version)},
-					{Key: aws.String("os-family"), Value: aws.String(spec.Spec.OS.Family)},
-					{Key: aws.String("boot-mode"), Value: aws.String(spec.Spec.OS.BootMode)},
-				},
+				Tags:         toEC2Tags(labels),
 			},
 		},
 	}
@@ -254,11 +254,12 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 	}
 
 	amiID := aws.ToString(regOut.ImageId)
-	a.logf("[aws-ebs] registered AMI %s in %s (bootMode=%s, ena=true, sriov=simple)\n", amiID, region, bootMode)
+	a.logf("[aws-ebs] registered AMI %s in %s (bootMode=%s, ena=true, sriov=simple, tags=%d)\n", amiID, region, bootMode, len(labels))
 	return &PublishResult{
 		Type:     output.Type,
 		Target:   region,
 		Location: amiID,
+		Labels:   labels,
 		Metadata: map[string]string{
 			"aws.region":         region,
 			"aws.amiId":          amiID,
@@ -383,4 +384,31 @@ func isAllZero(b []byte) bool {
 		}
 	}
 	return true
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func toEBSTags(labels map[string]string) []ebstypes.Tag {
+	keys := sortedKeys(labels)
+	tags := make([]ebstypes.Tag, 0, len(keys))
+	for _, k := range keys {
+		tags = append(tags, ebstypes.Tag{Key: aws.String(k), Value: aws.String(labels[k])})
+	}
+	return tags
+}
+
+func toEC2Tags(labels map[string]string) []ec2types.Tag {
+	keys := sortedKeys(labels)
+	tags := make([]ec2types.Tag, 0, len(keys))
+	for _, k := range keys {
+		tags = append(tags, ec2types.Tag{Key: aws.String(k), Value: aws.String(labels[k])})
+	}
+	return tags
 }

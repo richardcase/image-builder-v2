@@ -110,9 +110,26 @@ type CustomizationSpec struct {
 
 // OutputSpec declares a build output artifact or cloud publishing target.
 type OutputSpec struct {
-	Type   string            `json:"type"`   // "raw", "qcow2", "oci", "sysext", "aws-ami"
+	Type   string            `json:"type"`   // "raw", "qcow2", "oci", "sysext", "aws-ami", "recipe"
 	Target string            `json:"target"` // file path, OCI ref, or AWS region
+	Labels map[string]string `json:"labels,omitempty"`
 	Config map[string]string `json:"config,omitempty"`
+}
+
+// EffectiveLabels merges built-in defaults, spec metadata.labels, and per-output labels
+// in ascending precedence: defaults < metadata.labels < output.labels.
+func (s *ImageBuildSpec) EffectiveLabels(output OutputSpec, defaults map[string]string) map[string]string {
+	merged := make(map[string]string, len(defaults)+len(s.Metadata.Labels)+len(output.Labels))
+	for k, v := range defaults {
+		merged[k] = v
+	}
+	for k, v := range s.Metadata.Labels {
+		merged[k] = v
+	}
+	for k, v := range output.Labels {
+		merged[k] = v
+	}
+	return merged
 }
 
 // LoadFromFile parses, applies defaults to, and validates an ImageBuildSpec YAML file.

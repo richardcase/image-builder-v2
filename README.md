@@ -60,10 +60,11 @@ for f in examples/*.yaml; do ./bin/image-builder validate -f "$f"; done
 ./bin/image-builder verify-boot --disk ./out/ubuntu-2404-hybrid-v1.37.4.qcow2 --os ubuntu --firmware bios
 
 # Live AWS submission (requires AWS credentials in environment / AWS_PROFILE):
+# Custom labels/tags can be set in metadata.labels, spec.outputs[].labels, or via repeatable --label key=value flags!
 # 1) Linux Ubuntu 24.04 hybrid AMI (Nitro UEFI + Non-Nitro Xen BIOS) via zero-VM EBS Direct APIs (~1-2 min)
-./bin/image-builder build -f examples/ubuntu-2404-aws.yaml
+./bin/image-builder build -f examples/ubuntu-2404-aws.yaml --label owner=platform --label env=dev
 # 2) Windows Server 2022 AMI via AWS EC2 Image Builder (zero Packer, ~20-35 min)
-./bin/image-builder build -f examples/windows-2022-aws-live.yaml
+./bin/image-builder build -f examples/windows-2022-aws-live.yaml --label owner=platform --label env=dev
 
 # Interactive single-VM boot with SSH access
 ./bin/image-builder verify-boot \

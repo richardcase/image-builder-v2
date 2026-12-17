@@ -166,17 +166,28 @@ func (b *Builder) Build(ctx context.Context, deps osbuilder.BuildDeps, spec *v1a
 	plat := ocispecs.Platform{OS: "linux", Architecture: spec.Spec.OS.Arch}
 	ociPath := filepath.Join(deps.WorkDir, "bootc.oci.tar")
 
+	ociLabels := map[string]string{
+		"containers.bootc":                  "1",
+		"org.opencontainers.image.title":    spec.Metadata.Name,
+		"image-builder.x-k8s.io/os":         "bootc-" + spec.Spec.OS.Version,
+		"image-builder.x-k8s.io/base":       baseRef,
+		"image-builder.x-k8s.io/kubernetes": spec.Spec.Kubernetes.Version,
+		"image-builder.x-k8s.io/runtime":    spec.Spec.Runtime.Type + "-" + spec.Spec.Runtime.Version,
+	}
+	for k, v := range spec.Metadata.Labels {
+		ociLabels[k] = v
+	}
+	for _, o := range spec.Spec.Outputs {
+		if o.Type == v1alpha1.OutputTypeOCI {
+			for k, v := range o.Labels {
+				ociLabels[k] = v
+			}
+		}
+	}
 	cfg := buildkit.OCIImageConfig{
-		Arch: spec.Spec.OS.Arch,
-		OS:   "linux",
-		Labels: map[string]string{
-			"containers.bootc":                  "1",
-			"org.opencontainers.image.title":    spec.Metadata.Name,
-			"image-builder.x-k8s.io/os":         "bootc-" + spec.Spec.OS.Version,
-			"image-builder.x-k8s.io/base":       baseRef,
-			"image-builder.x-k8s.io/kubernetes": spec.Spec.Kubernetes.Version,
-			"image-builder.x-k8s.io/runtime":    spec.Spec.Runtime.Type + "-" + spec.Spec.Runtime.Version,
-		},
+		Arch:   spec.Spec.OS.Arch,
+		OS:     "linux",
+		Labels: ociLabels,
 	}
 
 	if err := deps.BuildKit.SolveToOCI(ctx, finalState, ociPath, cfg, false, buildkit.SolveOptions{

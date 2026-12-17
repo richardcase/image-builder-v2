@@ -2,6 +2,9 @@ apiVersion: imagebuilder.x-k8s.io/v1alpha1
 kind: ImageBuildSpec
 metadata:
   name: capi-windows-2022-aws-live
+  labels:
+    built-by: image-builder-v2
+    capi-provider: aws
 spec:
   os:
     family: windows
@@ -18,6 +21,8 @@ spec:
   outputs:
     - type: aws-ami
       target: us-east-1
+      labels:
+        distro: windows-2022
       config:
         imageName: capi-windows-2022-v1.37.4
         cleanupResources: "true"

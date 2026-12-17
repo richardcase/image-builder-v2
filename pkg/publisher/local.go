@@ -54,6 +54,7 @@ func (l *Local) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, arti
 			Type:     output.Type,
 			Target:   output.Target,
 			Location: output.Target,
+			Labels:   spec.EffectiveLabels(output, nil),
 			Metadata: meta,
 		}, nil
 	}
@@ -104,11 +105,13 @@ func (l *Local) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, arti
 	}
 	meta["sbom.spdx"] = spdxPath
 
+	labels := spec.EffectiveLabels(output, nil)
 	res := &PublishResult{
 		Type:     output.Type,
 		Target:   output.Target,
 		Location: output.Target,
 		SHA256:   sum,
+		Labels:   labels,
 		Metadata: meta,
 	}
 
@@ -116,6 +119,7 @@ func (l *Local) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, arti
 	manifest := map[string]any{
 		"name":       spec.Metadata.Name,
 		"apiVersion": spec.APIVersion,
+		"labels":     labels,
 		"artifact":   res,
 	}
 	if b, err := json.MarshalIndent(manifest, "", "  "); err == nil {

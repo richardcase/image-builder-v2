@@ -21,11 +21,16 @@ import (
 
 type mockEBS struct {
 	mu              sync.Mutex
+	startTags       map[string]string
 	blocks          map[int32]string
 	completedBlocks int32
 }
 
-func (m *mockEBS) StartSnapshot(_ context.Context, _ *ebs.StartSnapshotInput, _ ...func(*ebs.Options)) (*ebs.StartSnapshotOutput, error) {
+func (m *mockEBS) StartSnapshot(_ context.Context, in *ebs.StartSnapshotInput, _ ...func(*ebs.Options)) (*ebs.StartSnapshotOutput, error) {
+	m.startTags = map[string]string{}
+	for _, t := range in.Tags {
+		m.startTags[aws.ToString(t.Key)] = aws.ToString(t.Value)
+	}
 	return &ebs.StartSnapshotOutput{SnapshotId: aws.String("snap-0123456789abcdef0")}, nil
 }
 
@@ -95,7 +100,10 @@ func TestAWSEBSDirectPublisherSparseUpload(t *testing.T) {
 	}, 2)
 
 	spec := &v1alpha1.ImageBuildSpec{
-		Metadata: v1alpha1.ObjectMeta{Name: "ubuntu-aws-test"},
+		Metadata: v1alpha1.ObjectMeta{
+			Name:   "ubuntu-aws-test",
+			Labels: map[string]string{"owner": "platform", "env": "dev"},
+		},
 		Spec: v1alpha1.BuildSpecConfig{
 			OS:         v1alpha1.OSSpec{Family: v1alpha1.OSFamilyUbuntu, Version: "24.04", Arch: v1alpha1.ArchAMD64, BootMode: v1alpha1.BootModeUEFI},
 			Kubernetes: v1alpha1.KubernetesSpec{Version: "v1.37.4"},
@@ -109,6 +117,7 @@ func TestAWSEBSDirectPublisherSparseUpload(t *testing.T) {
 	}, v1alpha1.OutputSpec{
 		Type:   v1alpha1.OutputTypeAWSAMI,
 		Target: "us-east-1",
+		Labels: map[string]string{"env": "prod", "cost-center": "k8s"},
 		Config: map[string]string{"imageName": "capi-ubuntu-2404-test"},
 	})
 	if err != nil {
@@ -142,6 +151,22 @@ func TestAWSEBSDirectPublisherSparseUpload(t *testing.T) {
 	}
 	if aws.ToString(mEC2.registered.RootDeviceName) != "/dev/sda1" {
 		t.Errorf("expected RootDeviceName=/dev/sda1, got %q", aws.ToString(mEC2.registered.RootDeviceName))
+	}
+	// Verify custom labels propagated to BOTH EBS Snapshot and AMI tags (output label overrides spec label).
+	if mEBS.startTags["owner"] != "platform" || mEBS.startTags["env"] != "prod" || mEBS.startTags["cost-center"] != "k8s" {
+		t.Errorf("custom labels missing on EBS Snapshot tags: %v", mEBS.startTags)
+	}
+	amiTagMap := map[string]string{}
+	for _, ts := range mEC2.registered.TagSpecifications {
+		for _, tg := range ts.Tags {
+			amiTagMap[aws.ToString(tg.Key)] = aws.ToString(tg.Value)
+		}
+	}
+	if amiTagMap["owner"] != "platform" || amiTagMap["env"] != "prod" || amiTagMap["cost-center"] != "k8s" {
+		t.Errorf("custom labels missing on AMI tags: %v", amiTagMap)
+	}
+	if res.Labels["cost-center"] != "k8s" || res.Labels["env"] != "prod" {
+		t.Errorf("expected PublishResult.Labels populated, got %v", res.Labels)
 	}
 
 	// Verify bootMode: hybrid registers BootMode=uefi-preferred (Nitro UEFI + Non-Nitro Xen BIOS).

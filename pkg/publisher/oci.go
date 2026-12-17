@@ -67,6 +67,7 @@ func (o *OCI) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 			Target:   output.Target,
 			Location: output.Target,
 			SHA256:   sum,
+			Labels:   spec.EffectiveLabels(output, nil),
 			Metadata: meta,
 		}, nil
 	}
@@ -92,6 +93,7 @@ func (o *OCI) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 		Target:   output.Target,
 		Location: fmt.Sprintf("%s@%s", ref.Context().Name(), digest.String()),
 		SHA256:   digest.Hex,
+		Labels:   spec.EffectiveLabels(output, nil),
 		Metadata: artifact.Metadata,
 	}, nil
 }

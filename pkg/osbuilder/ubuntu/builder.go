@@ -246,15 +246,26 @@ func (b *Builder) Build(ctx context.Context, deps osbuilder.BuildDeps, spec *v1a
 
 	if needsOCI {
 		ociPath := filepath.Join(deps.WorkDir, "ubuntu-rootfs.oci.tar")
+		ociLabels := map[string]string{
+			"org.opencontainers.image.title":    spec.Metadata.Name,
+			"image-builder.x-k8s.io/os":         "ubuntu-" + spec.Spec.OS.Version,
+			"image-builder.x-k8s.io/kubernetes": spec.Spec.Kubernetes.Version,
+			"image-builder.x-k8s.io/runtime":    spec.Spec.Runtime.Type + "-" + spec.Spec.Runtime.Version,
+		}
+		for k, v := range spec.Metadata.Labels {
+			ociLabels[k] = v
+		}
+		for _, o := range spec.Spec.Outputs {
+			if o.Type == v1alpha1.OutputTypeOCI {
+				for k, v := range o.Labels {
+					ociLabels[k] = v
+				}
+			}
+		}
 		cfg := buildkit.OCIImageConfig{
-			Arch: spec.Spec.OS.Arch,
-			OS:   "linux",
-			Labels: map[string]string{
-				"org.opencontainers.image.title":    spec.Metadata.Name,
-				"image-builder.x-k8s.io/os":         "ubuntu-" + spec.Spec.OS.Version,
-				"image-builder.x-k8s.io/kubernetes": spec.Spec.Kubernetes.Version,
-				"image-builder.x-k8s.io/runtime":    spec.Spec.Runtime.Type + "-" + spec.Spec.Runtime.Version,
-			},
+			Arch:   spec.Spec.OS.Arch,
+			OS:     "linux",
+			Labels: ociLabels,
 		}
 		if err := deps.BuildKit.SolveToOCI(ctx, rootfsState, ociPath, cfg, false, buildkit.SolveOptions{
 			Platform:  plat,

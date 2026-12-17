@@ -183,3 +183,66 @@ spec:
 		})
 	}
 }
+
+func TestEffectiveLabelsAndValidation(t *testing.T) {
+	spec, err := Parse([]byte(`
+metadata:
+  name: ubuntu-labeled
+  labels:
+    owner: platform-team
+    env: staging
+    shared: from-spec
+spec:
+  os:
+    family: ubuntu
+    version: "24.04"
+  kubernetes:
+    version: v1.37.4
+  outputs:
+    - type: aws-ami
+      target: us-east-1
+      labels:
+        env: prod
+        cost-center: cc-42
+`))
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+
+	got := spec.EffectiveLabels(spec.Spec.Outputs[0], map[string]string{
+		"image-builder-v2": "true",
+		"owner":            "default-owner",
+	})
+	want := map[string]string{
+		"image-builder-v2": "true",
+		"owner":            "platform-team",
+		"env":              "prod",
+		"shared":           "from-spec",
+		"cost-center":      "cc-42",
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("label %q: got %q, want %q", k, got[k], w)
+		}
+	}
+
+	// Empty label key must be rejected.
+	_, err = Parse([]byte(`
+metadata:
+  name: bad-label
+  labels:
+    "": oops
+spec:
+  os:
+    family: ubuntu
+    version: "24.04"
+  kubernetes:
+    version: v1.37.4
+  outputs:
+    - type: aws-ami
+      target: us-east-1
+`))
+	if err == nil || !strings.Contains(err.Error(), "empty key") {
+		t.Fatalf("expected empty label key error, got %v", err)
+	}
+}

@@ -14,6 +14,7 @@ type PublishResult struct {
 	Target   string            `json:"target"`
 	Location string            `json:"location"`
 	SHA256   string            `json:"sha256,omitempty"`
+	Labels   map[string]string `json:"labels,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
 }
 

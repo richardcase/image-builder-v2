@@ -26,6 +26,11 @@ func (s *ImageBuildSpec) Validate() error {
 	if strings.TrimSpace(s.Metadata.Name) == "" {
 		errs = append(errs, errors.New("metadata.name is required"))
 	}
+	for k := range s.Metadata.Labels {
+		if strings.TrimSpace(k) == "" {
+			errs = append(errs, errors.New("metadata.labels contains an empty key"))
+		}
+	}
 
 	switch s.Spec.OS.Family {
 	case OSFamilyUbuntu, OSFamilyBootc, OSFamilyFlatcar, OSFamilyWindows:
@@ -108,6 +113,11 @@ func (s *ImageBuildSpec) Validate() error {
 		}
 		if o.Type == OutputTypeSysext && s.Spec.OS.Family == OSFamilyWindows {
 			errs = append(errs, fmt.Errorf("spec.outputs[%d]: sysext output is not supported for windows", i))
+		}
+		for k := range o.Labels {
+			if strings.TrimSpace(k) == "" {
+				errs = append(errs, fmt.Errorf("spec.outputs[%d].labels contains an empty key", i))
+			}
 		}
 	}
 

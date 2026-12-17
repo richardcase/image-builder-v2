@@ -2,6 +2,9 @@ apiVersion: imagebuilder.x-k8s.io/v1alpha1
 kind: ImageBuildSpec
 metadata:
   name: capi-ubuntu-2404-aws
+  labels:
+    built-by: image-builder-v2
+    capi-provider: aws
 spec:
   os:
     family: ubuntu
@@ -22,6 +25,8 @@ spec:
   outputs:
     - type: aws-ami
       target: us-east-1
+      labels:
+        distro: ubuntu-24.04
       config:
         imageName: capi-ubuntu-2404-v1.37.4
         appendTimestamp: "true"

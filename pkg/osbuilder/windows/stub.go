@@ -190,6 +190,16 @@ phases:
 // RenderEC2ImageBuilderRecipeJSON renders an AWS EC2 Image Builder ImageRecipe JSON targeting Windows Server.
 func RenderEC2ImageBuilderRecipeJSON(spec *v1alpha1.ImageBuildSpec) ([]byte, error) {
 	parentImage := fmt.Sprintf("arn:aws:imagebuilder:us-east-1:aws:image/windows-server-%s-english-core-base-x86/x.x.x", spec.Spec.OS.Version)
+	var outSpec v1alpha1.OutputSpec
+	if len(spec.Spec.Outputs) > 0 {
+		outSpec = spec.Spec.Outputs[0]
+	}
+	tags := spec.EffectiveLabels(outSpec, map[string]string{
+		"image-builder-v2":   "true",
+		"kubernetes-version": spec.Spec.Kubernetes.Version,
+		"os-family":          "windows",
+		"os-version":         spec.Spec.OS.Version,
+	})
 	recipe := map[string]any{
 		"name":            spec.Metadata.Name,
 		"semanticVersion": strings.TrimPrefix(spec.Spec.Kubernetes.Version, "v"),
@@ -208,12 +218,7 @@ func RenderEC2ImageBuilderRecipeJSON(spec *v1alpha1.ImageBuildSpec) ([]byte, err
 				},
 			},
 		},
-		"tags": map[string]string{
-			"image-builder-v2":   "true",
-			"kubernetes-version": spec.Spec.Kubernetes.Version,
-			"os-family":          "windows",
-			"os-version":         spec.Spec.OS.Version,
-		},
+		"tags": tags,
 	}
 	return json.MarshalIndent(recipe, "", "  ")
 }
@@ -221,11 +226,22 @@ func RenderEC2ImageBuilderRecipeJSON(spec *v1alpha1.ImageBuildSpec) ([]byte, err
 // RenderAzureImageBuilderTemplateJSON renders an Azure Image Builder ARM template JSON for Windows Server Gen2 -> SIG.
 func RenderAzureImageBuilderTemplateJSON(spec *v1alpha1.ImageBuildSpec) ([]byte, error) {
 	sku := fmt.Sprintf("%s-datacenter-core-g2", spec.Spec.OS.Version)
+	var outSpec v1alpha1.OutputSpec
+	if len(spec.Spec.Outputs) > 0 {
+		outSpec = spec.Spec.Outputs[0]
+	}
+	tags := spec.EffectiveLabels(outSpec, map[string]string{
+		"image-builder-v2":   "true",
+		"kubernetes-version": spec.Spec.Kubernetes.Version,
+		"os-family":          "windows",
+		"os-version":         spec.Spec.OS.Version,
+	})
 	tmpl := map[string]any{
 		"type":       "Microsoft.VirtualMachineImages/imageTemplates",
 		"apiVersion": "2024-02-01",
 		"name":       spec.Metadata.Name,
 		"location":   "eastus",
+		"tags":       tags,
 		"properties": map[string]any{
 			"buildTimeoutInMinutes": 90,
 			"vmProfile": map[string]any{

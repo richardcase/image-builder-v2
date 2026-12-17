@@ -243,7 +243,10 @@ func writeTestWindowsRecipeDir(t *testing.T) string {
 
 func testWindowsSpec() *v1alpha1.ImageBuildSpec {
 	spec := &v1alpha1.ImageBuildSpec{
-		Metadata: v1alpha1.ObjectMeta{Name: "capi-windows-2022"},
+		Metadata: v1alpha1.ObjectMeta{
+			Name:   "capi-windows-2022",
+			Labels: map[string]string{"owner": "sig-windows", "env": "dev"},
+		},
 		Spec: v1alpha1.BuildSpecConfig{
 			OS:         v1alpha1.OSSpec{Family: v1alpha1.OSFamilyWindows, Version: "2022", Arch: v1alpha1.ArchAMD64},
 			Kubernetes: v1alpha1.KubernetesSpec{Version: "v1.37.4"},
@@ -275,6 +278,7 @@ func TestWindowsEC2ImageBuilderBootstrapAndAutoDiscoverSubnet(t *testing.T) {
 	}, v1alpha1.OutputSpec{
 		Type:   v1alpha1.OutputTypeAWSAMI,
 		Target: "us-east-1",
+		Labels: map[string]string{"env": "prod", "team": "capa"},
 		Config: map[string]string{"imageName": "capi-win-2022-test"},
 	})
 	if err != nil {
@@ -283,6 +287,13 @@ func TestWindowsEC2ImageBuilderBootstrapAndAutoDiscoverSubnet(t *testing.T) {
 
 	if res.Location != "ami-0win2022abcdef123" {
 		t.Fatalf("unexpected AMI ID %q", res.Location)
+	}
+	amiTags := mIB.createdDist.Distributions[0].AmiDistributionConfiguration.AmiTags
+	if amiTags["owner"] != "sig-windows" || amiTags["env"] != "prod" || amiTags["team"] != "capa" {
+		t.Fatalf("expected custom labels on Windows AMI tags, got %v", amiTags)
+	}
+	if mIB.createdComp.Tags["team"] != "capa" || mIB.createdRecipe.Tags["owner"] != "sig-windows" {
+		t.Fatalf("expected custom labels on EC2 Image Builder component/recipe tags")
 	}
 	if !mIAM.createdRole || !mIAM.createdProfile || !mIAM.addedRole || len(mIAM.attachedPolicies) != 2 {
 		t.Fatalf("expected IAM auto-bootstrap, got %+v", mIAM)

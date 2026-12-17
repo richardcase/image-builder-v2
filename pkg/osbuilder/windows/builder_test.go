@@ -30,11 +30,14 @@ type awstoeDocument struct {
 
 func TestWindowsRecipeGeneration(t *testing.T) {
 	spec := &v1alpha1.ImageBuildSpec{
-		Metadata: v1alpha1.ObjectMeta{Name: "capi-win-2022"},
+		Metadata: v1alpha1.ObjectMeta{
+			Name:   "capi-win-2022",
+			Labels: map[string]string{"owner": "capa"},
+		},
 		Spec: v1alpha1.BuildSpecConfig{
 			OS:         v1alpha1.OSSpec{Family: v1alpha1.OSFamilyWindows, Version: "2022", Arch: v1alpha1.ArchAMD64},
 			Kubernetes: v1alpha1.KubernetesSpec{Version: "v1.37.4"},
-			Outputs:    []v1alpha1.OutputSpec{{Type: v1alpha1.OutputTypeRecipe, Target: "./out/win-recipes"}},
+			Outputs:    []v1alpha1.OutputSpec{{Type: v1alpha1.OutputTypeRecipe, Target: "./out/win-recipes", Labels: map[string]string{"env": "ci"}}},
 		},
 	}
 	spec.Default()
@@ -77,6 +80,10 @@ func TestWindowsRecipeGeneration(t *testing.T) {
 		var parsed map[string]any
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			t.Fatalf("invalid JSON in %s: %v", jsonFile, err)
+		}
+		tags, _ := parsed["tags"].(map[string]any)
+		if tags["owner"] != "capa" || tags["env"] != "ci" {
+			t.Fatalf("expected custom labels propagated to %s tags, got %v", jsonFile, tags)
 		}
 	}
 

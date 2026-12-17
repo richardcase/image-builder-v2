@@ -53,12 +53,21 @@ func runBuildSpec(t *testing.T, specRelPath string, timeout time.Duration) cliBu
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, bin, "build", "-f", filepath.Join(root, specRelPath))
+	args := []string{"build", "-f", filepath.Join(root, specRelPath)}
+	if extraLabels := strings.TrimSpace(os.Getenv("AWS_LABELS")); extraLabels != "" {
+		for _, pair := range strings.Split(extraLabels, ",") {
+			if pair = strings.TrimSpace(pair); pair != "" {
+				args = append(args, "--label", pair)
+			}
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = root
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("image-builder build -f %s failed: %v", specRelPath, err)
+		t.Fatalf("image-builder %v failed: %v", args, err)
 	}
 
 	var summary cliBuildSummary
@@ -106,6 +115,7 @@ func TestLiveAWSUbuntuAMI(t *testing.T) {
 	if aws.ToString(img.SriovNetSupport) != "simple" {
 		t.Errorf("expected SriovNetSupport=simple, got %q", aws.ToString(img.SriovNetSupport))
 	}
+	assertAMILabels(t, img.Tags)
 
 	if os.Getenv("AWS_BOOT_TEST") == "1" {
 		instType := os.Getenv("AWS_INSTANCE_TYPE")
@@ -144,6 +154,26 @@ func TestLiveAWSWindowsAMI(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(aws.ToString(img.PlatformDetails)), "windows") {
 		t.Errorf("expected Windows PlatformDetails, got %q", aws.ToString(img.PlatformDetails))
+	}
+	assertAMILabels(t, img.Tags)
+}
+
+func assertAMILabels(t *testing.T, tags []ec2types.Tag) {
+	t.Helper()
+	got := map[string]string{}
+	for _, tg := range tags {
+		got[aws.ToString(tg.Key)] = aws.ToString(tg.Value)
+	}
+	if got["built-by"] != "image-builder-v2" {
+		t.Errorf("expected spec metadata label built-by=image-builder-v2 on AMI, got tags=%v", got)
+	}
+	if extra := strings.TrimSpace(os.Getenv("AWS_LABELS")); extra != "" {
+		for _, pair := range strings.Split(extra, ",") {
+			k, v, ok := strings.Cut(strings.TrimSpace(pair), "=")
+			if ok && got[strings.TrimSpace(k)] != v {
+				t.Errorf("expected CLI label %s=%q on AMI, got %q (all tags=%v)", k, v, got[strings.TrimSpace(k)], got)
+			}
+		}
 	}
 }
 
