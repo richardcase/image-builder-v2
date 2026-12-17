@@ -99,7 +99,7 @@ func (s *ImageBuildSpec) Validate() error {
 
 	for i, o := range s.Spec.Outputs {
 		switch o.Type {
-		case OutputTypeRaw, OutputTypeQCOW2, OutputTypeVHD, OutputTypeOVA, OutputTypeGCPTar, OutputTypeOCI, OutputTypeSysext, OutputTypeAWSAMI:
+		case OutputTypeRaw, OutputTypeQCOW2, OutputTypeVHD, OutputTypeOVA, OutputTypeGCPTar, OutputTypeOCI, OutputTypeSysext, OutputTypeAWSAMI, OutputTypeRecipe:
 		default:
 			errs = append(errs, fmt.Errorf("spec.outputs[%d].type %q is unsupported", i, o.Type))
 		}

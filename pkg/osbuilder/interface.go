@@ -17,6 +17,7 @@ const (
 	ArtifactDiskRaw   ArtifactKind = "disk-raw"
 	ArtifactBootcOCI  ArtifactKind = "bootc-oci"
 	ArtifactSysextRaw ArtifactKind = "sysext-raw"
+	ArtifactRecipeDir ArtifactKind = "recipe-dir"
 )
 
 // BuildDeps bundles shared build dependencies passed to OSBuilders.
@@ -36,6 +37,7 @@ type BuildResult struct {
 	RawDiskPath     string            // Populated when a bootable raw disk was materialized
 	OCITarPath      string            // Populated when an OCI image tarball was produced (e.g. bootc)
 	SysextPath      string            // Populated when a systemd-sysext .raw squashfs was produced (e.g. flatcar)
+	RecipeDirPath   string            // Populated when cloud-native build recipes were rendered (e.g. windows)
 	PrepulledImages []string          // Populated when spec.kubernetes.prepullImages is true
 	OSPackages      []sbom.OSPackage  // Optional captured distro package inventory for SPDX SBOM
 	Metadata        map[string]string // Informational metadata (k8s version, base ref, arch, etc.)

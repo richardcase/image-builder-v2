@@ -7,6 +7,7 @@
   * [`kubernetes-sigs/image-builder#1605`](https://github.com/kubernetes-sigs/image-builder/issues/1605) — E2E / inspect test coverage for machine images
   * [`kubernetes-sigs/image-builder#1633`](https://github.com/kubernetes-sigs/image-builder/issues/1633) — Golang implementation of image-builder with buildkit backend
 * **Target Repository:** `kubernetes-sigs/image-builder`
+* **Working Prototype Repository:** [`richardcase/image-builder-v2`](https://github.com/richardcase/image-builder-v2)
 
 ---
 
@@ -26,6 +27,7 @@
     - [3. Immutable A/B + `systemd-sysext` (`flatcar`)](#3-immutable-ab--systemd-sysext-flatcar)
   - [Future Windows Strategy](#future-windows-strategy)
   - [Rootless Offline Disk Materialization](#rootless-offline-disk-materialization)
+  - [Host System Requirements](#host-system-requirements)
   - [Pluggable Cloud Publishers (Zero Builder VMs)](#pluggable-cloud-publishers-zero-builder-vms)
   - [Bounded User Customizations](#bounded-user-customizations)
   - [Supply Chain Security & Provenance](#supply-chain-security--provenance)
@@ -206,10 +208,16 @@ type OSBuilder interface {
 }
 ```
 
-In Phase 2, `pkg/osbuilder/windows` plugs into this contract without altering `ImageBuildSpec`, CLI verbs, verification contracts, or cloud publishers:
+In Phase 1, `pkg/osbuilder/windows` already implements a **zero-Packer cloud-builder recipe renderer** (`type: recipe`, see `examples/windows-2022-aws.yaml`) consuming the exact same `ImageBuildSpec` (`kubernetes.version`, `runtime.version`, `os.version`, `os.arch`) and rendering ready-to-submit:
+- **`ec2-image-builder-component.yaml`** — AWS EC2 Image Builder v1.0 PowerShell component installing `containerd`, `kubeadm`/`kubelet`/`kubectl`, and running `Sysprep`.
+- **`ec2-image-builder-recipe.json`** — AWS EC2 Image Builder recipe targeting Windows Server 2019/2022/2025 base AMIs.
+- **`azure-image-builder-template.json`** — Azure Image Builder (`Microsoft.VirtualMachineImages/imageTemplates`) ARM template publishing to Azure Compute Gallery (SIG).
+- **`sbom.spdx.json`** — Standard SPDX 2.3 SBOM recording Windows Kubernetes/CRI package PURLs.
+
+In Phase 2, `pkg/osbuilder/windows` expands to live execution behind the same `OSBuilder` contract without altering `ImageBuildSpec`, CLI verbs, verification contracts, or cloud publishers:
 1. **Cloud-Native Windows Driver (Recommended for Azure & AWS):**
-   - **Azure:** Translates `ImageBuildSpec` into an Azure Image Builder (`Microsoft.VirtualMachineImages/imageTemplates`) template publishing directly into Azure Compute Gallery (SIG), covering Windows Server 2019/2022/2025 Gen2 & CVM.
-   - **AWS:** Translates `ImageBuildSpec` into an AWS EC2 Image Builder recipe/pipeline producing Windows AMIs.
+   - **Azure:** Submits the rendered Azure Image Builder (`Microsoft.VirtualMachineImages/imageTemplates`) template directly into Azure Compute Gallery (SIG), covering Windows Server 2019/2022/2025 Gen2 & CVM.
+   - **AWS:** Submits the rendered AWS EC2 Image Builder component/recipe/pipeline via AWS SDK v2 to produce Windows AMIs.
    - Eliminates Packer completely while staying 100% Apache-2.0 / native cloud SDK.
 2. **Local / vSphere OVA Windows Driver:**
    - Containerized QEMU/KVM + `virtio-win` + automated `autounattend.xml` + WinRM/OpenSSH Go provisioner (replacing Ansible WinRM + Packer `vsphere-iso`/`qemu` with a compact Go step executing the exact CAPI Windows setup scripts & `sysprep`).
@@ -231,6 +239,20 @@ To solve the key question raised in [#1633](https://github.com/kubernetes-sigs/i
 4. **Boot Mode Evolution:**
    - Phase 1 defaults to **UEFI (`uefi`)**, which is natively supported by AWS Nitro/Graviton, Azure Gen2, GCP Shielded VM, vSphere, OpenStack, and QEMU/OVMF.
    - A follow-up `bootMode: hybrid` option adds a 1 MiB BIOS Boot Partition (`EF02`) + GRUB BIOS core image for legacy BIOS environments.
+
+---
+
+### Host System Requirements
+
+A core question from [#1633](https://github.com/kubernetes-sigs/image-builder/issues/1633) is what prerequisites a developer laptop or CI runner (Prow / GitHub Actions) needs to run `image-builder` v2:
+
+| Workflow | Required Host Dependencies | Host `root` / `sudo` / `losetup`? | Notes |
+| :--- | :--- | :--- | :--- |
+| **Linux Builds (`ubuntu`, `flatcar` sysext/baked, `bootc` OCI)** | Docker Engine (with embedded BuildKit) **or** standalone `buildkitd` (`BUILDKIT_HOST`) | **No** (100% rootless) | All filesystem tools (`mke2fs -d`, `mkfs.vfat`, `mtools`, `mksquashfs`, `debugfs`, `grub-mkimage`) run inside BuildKit containers. `qemu-img` is optional on the host (`pkg/disk` automatically falls back to a containerized `qemu-img` if absent). |
+| **`bootc` Disk Conversion (`centos-bootc-qemu.yaml`)** | Docker Engine (`--privileged` container with `/dev` mount for `bootc install to-disk --via-loopback`) | Container-scoped only (no host Podman or host `losetup` scripts) | `bootc` OCI output (`centos-bootc-oci.yaml`) stays 100% rootless. |
+| **Windows Cloud Recipe Rendering (`windows-2022-aws.yaml`)** | None (single static Go binary) | **No** | Renders AWS EC2 Image Builder YAML/JSON + Azure Image Builder ARM JSON + SPDX SBOM locally without Docker or Packer. |
+| **Static Inspection (`image-builder inspect`)** | Docker Engine (for containerized `mtools`/`debugfs`/`unsquashfs`) | **No** | Runs on standard GitHub Actions `ubuntu-latest` and Prow pods without KVM. |
+| **Local VM & 2-Node Cluster Tests (`verify-boot`, `verify-cluster`)** | `qemu-system-x86_64` + EDK2/OVMF UEFI firmware (`/dev/kvm` optional, strongly recommended for speed) | **No** (user-mode SLIRP + UDP/stream socket networking) | Runs fully rootless without TAP devices or `virbr0`. |
 
 ---
 
@@ -355,10 +377,11 @@ All results below were measured live on a standard Linux `amd64` workstation (Do
 | **Flatcar `amd64` `sysext`** (`flatcar-sysext-qemu.yaml`) | `5.3s` | `flatcar-kubernetes-v1.37.4.raw` (114 MiB) + SPDX-2.3 | **8/8 PASS** | Verified via baked disk below |
 | **Flatcar `arm64` cross-build on `amd64`** (`flatcar-sysext-arm64.yaml`) | `24.1s` (zero binfmt!) | `flatcar-kubernetes-v1.37.4-arm64.raw` + SPDX-2.3 | **11/11 PASS** (`ARCHITECTURE=arm64`, ELF `ARM aarch64`) | Native host-arch helper + `arm64` binaries |
 | **Flatcar offline-baked `qcow2`** (`flatcar-baked-qemu.yaml`) | `1m44s` (incl. vendor DL) | `flatcar-v1.37.4.qcow2` + SPDX-2.3 | Verified | **PASS** (`verify-boot --os flatcar`, Ignition + `systemd-sysext` live merge: `containerd=active`, `kubeadm=v1.37.4`, `kubelet=v1.37.4`) |
-| **Ubuntu 24.04 UEFI `qcow2`** (`ubuntu-2404-qemu.yaml`) | `26.1s` (`13.4s` cached) | `ubuntu-2404-v1.37.4.qcow2` (828 MiB) + SPDX-2.3 (221 pkgs) | **20/20 PASS** | **PASS** (`verify-boot --os ubuntu`, `4.34s` boot + interactive SSH) |
-| **Ubuntu 24.04 Multi-Cloud Fan-Out** (`ubuntu-2404-multicloud.yaml`) | Single rootfs build | `qcow2` (828 MiB), Azure `vhd` (4.0 GiB), vSphere `ova` (341 MiB), GCP `tar.gz` (369 MiB) + 4× SPDX-2.3 | **20/20 PASS** | Proves "build rootfs once, emit every cloud format" |
-| **Ubuntu 24.04 Air-Gap (`prepullImages: true`)** (`ubuntu-2404-airgap-qemu.yaml`) | `30.2s` | `ubuntu-2404-airgap-v1.37.4.qcow2` + 7 pre-pulled `v1.37.4` OCI images (141.4 MiB) + SPDX-2.3 (228 pkgs) | **22/22 PASS** | **PASS** (7 `registry.k8s.io/*` images verified in `containerd` *before* `kubeadm init`) |
-| **Ubuntu 24.04 Customizations** (`ubuntu-2404-oci-custom.yaml`) | `38.2s` | `ubuntu-2404-custom-v1.37.4.qcow2` (`type: oci` + `packages` + `file`) + SPDX-2.3 (224 pkgs) | **20/20 PASS** | Proves bounded user extensibility |
+| **Ubuntu 24.04 UEFI `qcow2`** (`ubuntu-2404-qemu.yaml`) | `26.1s` (`13.4s` cached) | `ubuntu-2404-v1.37.4.qcow2` (828 MiB) + SPDX-2.3 (221 pkgs) | **22/22 PASS** (incl. EC2 `ena`/`nvme` + `Ec2` cloud-init) | **PASS** (`verify-boot --os ubuntu`, `4.34s` boot + interactive SSH) |
+| **Ubuntu 24.04 Multi-Cloud Fan-Out** (`ubuntu-2404-multicloud.yaml`) | Single rootfs build | `qcow2` (828 MiB), Azure `vhd` (4.0 GiB), vSphere `ova` (341 MiB), GCP `tar.gz` (369 MiB) + 4× SPDX-2.3 | **22/22 PASS** | Proves "build rootfs once, emit every cloud format" |
+| **Ubuntu 24.04 Air-Gap (`prepullImages: true`)** (`ubuntu-2404-airgap-qemu.yaml`) | `30.2s` | `ubuntu-2404-airgap-v1.37.4.qcow2` + 7 pre-pulled `v1.37.4` OCI images (141.4 MiB) + SPDX-2.3 (228 pkgs) | **24/24 PASS** | **PASS** (7 `registry.k8s.io/*` images verified in `containerd` *before* `kubeadm init`) |
+| **Ubuntu 24.04 Customizations** (`ubuntu-2404-oci-custom.yaml`) | `38.2s` | `ubuntu-2404-custom-v1.37.4.qcow2` (`type: oci` + `packages` + `file`) + SPDX-2.3 (224 pkgs) | **22/22 PASS** | Proves bounded user extensibility |
 | **CentOS Stream 9 `bootc` OCI** (`centos-bootc-oci.yaml`) | `47.4s` | `centos-bootc-v1.37.4.oci.tar` (1.5 GiB) + SPDX-2.3 (493 pkgs) | **18/18 PASS** + `bootc container lint` | Verified via `bootc` disk below |
 | **CentOS Stream 9 `bootc` `qcow2`** (`centos-bootc-qemu.yaml`) | `1m52s` | `centos-bootc-v1.37.4.qcow2` (via `bootc install to-disk --source-imgref oci:...`) + SPDX-2.3 | `bootc container lint` PASS | **PASS** (`verify-boot --os bootc`, live CentOS Stream 9 UEFI boot: `containerd=active`, `kubeadm=v1.37.4`, `kubelet=v1.37.4`) |
+| **Windows Server 2022 Cloud Recipes** (`windows-2022-aws.yaml`) | `10ms` (Docker-less) | `ec2-image-builder-component.yaml`, `ec2-image-builder-recipe.json`, `azure-image-builder-template.json` + SPDX-2.3 | Unit-tested | Zero-Packer cloud-native recipe rendering from shared `v1alpha1` spec |
 | **2-Node `v1.37.4` Cluster Acceptance Test** (`make test-acceptance`) | **`67.2s`** end-to-end | Rootless dual-NIC QEMU (`cp-1` + `worker-1`), generated ed25519 SSH keypair + host `kubeconfig` | `k8s.io/client-go v0.37.4` | **PASS** (`cp-1` + `worker-1` Ready `v1.37.4`, Flannel `host-gw`, CoreDNS Ready, `worker-1` smoke Pod DNS → `10.96.0.1`) |

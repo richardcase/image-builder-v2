@@ -1,15 +1,17 @@
 # `image-builder-v2` — Upstream RFC & Go/BuildKit Prototype
 
+[![CI](https://github.com/richardcase/image-builder-v2/actions/workflows/ci.yml/badge.svg)](https://github.com/richardcase/image-builder-v2/actions/workflows/ci.yml)
+
 A next-generation Go + BuildKit prototype and upstream design proposal ([RFC](docs/proposals/20261215-buildkit-go-image-builder.md)) for [`kubernetes-sigs/image-builder`](https://github.com/kubernetes-sigs/image-builder), advancing [issue #1633](https://github.com/kubernetes-sigs/image-builder/issues/1633) and moving beyond Packer `v1.9.5` + Ansible.
 
 ## Key Capabilities
 
-- **Zero Packer, zero Ansible, zero builder VMs (Linux):** Uses BuildKit LLB for OCI-cached OS and Kubernetes (`v1.37.4` + `containerd 2.4.3` `version = 3` config) assembly plus rootless offline disk materialization.
-- **Three Linux OS models in one declarative spec (`v1alpha1`) + Windows contract:**
+- **Zero Packer, zero Ansible, zero builder VMs (Linux):** Uses BuildKit LLB for OCI-cached OS and Kubernetes (`v1.37.4` + `containerd 2.4.3` `version = 3` config) assembly plus rootless offline disk materialization (only Docker/BuildKit is required on the host; `qemu-img` automatically falls back to a container if not installed locally).
+- **Three Linux OS models + zero-Packer Windows cloud-builder recipes in one declarative spec (`v1alpha1`):**
   - `ubuntu` — Ubuntu 24.04 mutable rootfs → rootless UEFI GPT + FAT32 ESP + ext4 disks (`raw`, `qcow2`, Azure `vhd`, vSphere `ova`, GCP `gcp-tar`).
   - `bootc` — Fedora / CentOS Stream bootable container (`bootc container lint` + OCI export + Docker-native `bootc install to-disk --via-loopback` disk export).
   - `flatcar` — Flatcar Container Linux `systemd-sysext` `.raw` SquashFS (standalone `amd64`/`arm64` cross-built without binfmt, or rootless offline `debugfs` injection into stock Flatcar vendor images).
-  - `windows` — Pluggable `OSBuilder` contract reserved for Phase 2 (Azure Image Builder / AWS EC2 Image Builder / QEMU+WinRM).
+  - `windows` — Concrete zero-Packer `OSBuilder` that renders native AWS EC2 Image Builder (`ec2-image-builder-component.yaml`, `ec2-image-builder-recipe.json`) and Azure Image Builder (`azure-image-builder-template.json`) templates + SPDX SBOM from the same `ImageBuildSpec` (`type: recipe`), with live cloud execution planned for Phase 2.
 - **Air-Gap / Fast-Boot Pre-Pulled Images (`prepullImages: true`):** Pure-Go `go-containerregistry` pre-pull of all 7 Kubernetes control-plane OCI images into a cached archive imported into `containerd` on first boot.
 - **Single-Build Multi-Cloud Fan-Out & Zero-VM AWS Publishing:** Emit `qcow2`, Azure `vhd`, vSphere `ova`, GCP `gcp-tar`, OCI images, and AWS AMIs (via EBS Direct APIs) from one cached BuildKit rootfs.
 - **Supply Chain Security:** Emits real **SPDX 2.3 JSON SBOMs** (`<artifact>.spdx.json`) with captured OS package inventory (`dpkg`/`rpm`), Kubernetes/CRI PURLs, and pre-pulled image records.
@@ -47,6 +49,9 @@ for f in examples/*.yaml; do ./bin/image-builder validate -f "$f"; done
 
 # Bounded user customizations (type: oci + packages + file)
 ./bin/image-builder build -f examples/ubuntu-2404-oci-custom.yaml
+
+# Render zero-Packer Windows Server 2022 AWS EC2 Image Builder + Azure Image Builder recipes + SPDX SBOM
+./bin/image-builder build -f examples/windows-2022-aws.yaml
 
 # Interactive single-VM boot with SSH access
 ./bin/image-builder verify-boot \

@@ -23,7 +23,7 @@ func NewLocal() *Local { return &Local{} }
 
 func (l *Local) Supports(outputType string) bool {
 	switch outputType {
-	case v1alpha1.OutputTypeRaw, v1alpha1.OutputTypeQCOW2, v1alpha1.OutputTypeVHD, v1alpha1.OutputTypeOVA, v1alpha1.OutputTypeGCPTar, v1alpha1.OutputTypeSysext:
+	case v1alpha1.OutputTypeRaw, v1alpha1.OutputTypeQCOW2, v1alpha1.OutputTypeVHD, v1alpha1.OutputTypeOVA, v1alpha1.OutputTypeGCPTar, v1alpha1.OutputTypeSysext, v1alpha1.OutputTypeRecipe:
 		return true
 	default:
 		return false
@@ -31,6 +31,33 @@ func (l *Local) Supports(outputType string) bool {
 }
 
 func (l *Local) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifact *osbuilder.BuildResult, output v1alpha1.OutputSpec) (*PublishResult, error) {
+	if output.Type == v1alpha1.OutputTypeRecipe {
+		if artifact.RecipeDirPath == "" {
+			return nil, fmt.Errorf("builder %q did not produce a recipe directory", artifact.Family)
+		}
+		if err := copyDir(artifact.RecipeDirPath, output.Target); err != nil {
+			return nil, err
+		}
+		meta := make(map[string]string, len(artifact.Metadata)+1)
+		for k, v := range artifact.Metadata {
+			meta[k] = v
+		}
+		spdxPath := filepath.Join(output.Target, "sbom.spdx.json")
+		if err := sbom.WriteSPDXFile(sbom.Input{
+			Spec:         spec,
+			ArtifactPath: output.Target,
+		}, spdxPath); err != nil {
+			return nil, err
+		}
+		meta["sbom.spdx"] = spdxPath
+		return &PublishResult{
+			Type:     output.Type,
+			Target:   output.Target,
+			Location: output.Target,
+			Metadata: meta,
+		}, nil
+	}
+
 	if err := os.MkdirAll(filepath.Dir(output.Target), 0o755); err != nil {
 		return nil, err
 	}
@@ -96,6 +123,25 @@ func (l *Local) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, arti
 	}
 
 	return res, nil
+}
+
+func copyDir(srcDir, dstDir string) error {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if err := copyFile(filepath.Join(srcDir, e.Name()), filepath.Join(dstDir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func copyFile(src, dst string) error {

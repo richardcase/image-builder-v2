@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	diskfs "github.com/diskfs/go-diskfs"
@@ -17,6 +16,7 @@ import (
 
 	"sigs.k8s.io/image-builder-v2/pkg/api/v1alpha1"
 	"sigs.k8s.io/image-builder-v2/pkg/buildkit"
+	"sigs.k8s.io/image-builder-v2/pkg/disk"
 	"sigs.k8s.io/image-builder-v2/pkg/layers/kubernetes"
 	"sigs.k8s.io/image-builder-v2/pkg/osbuilder"
 )
@@ -201,9 +201,8 @@ func (b *Builder) bakeFlatcarDiskOffline(
 
 	rawPath := filepath.Join(deps.WorkDir, "flatcar-baked.raw")
 	if IsQCOW2(cachedImg) {
-		cmd := exec.CommandContext(ctx, "qemu-img", "convert", "-f", "qcow2", "-O", "raw", cachedImg, rawPath)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("convert flatcar qcow2 to raw: %w\n%s", err, string(out))
+		if err := disk.RunQemuImgConvert(ctx, cachedImg, rawPath, "-f", "qcow2", "-O", "raw"); err != nil {
+			return "", fmt.Errorf("convert flatcar qcow2 to raw: %w", err)
 		}
 	} else {
 		if err := copyFileLocal(cachedImg, rawPath); err != nil {

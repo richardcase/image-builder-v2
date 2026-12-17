@@ -32,6 +32,7 @@ const (
 	OutputTypeOCI    = "oci"
 	OutputTypeSysext = "sysext"
 	OutputTypeAWSAMI = "aws-ami"
+	OutputTypeRecipe = "recipe"
 
 	CustomizationOCI      = "oci"
 	CustomizationFile     = "file"

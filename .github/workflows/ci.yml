@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Install qemu-img
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils
       - name: Run unit tests with race detector
         run: go test -race -count=1 ./...
       - name: Build CLI and validate all example specs
@@ -48,6 +50,13 @@ jobs:
         run: |
           ./bin/image-builder build -f examples/centos-bootc-oci.yaml
           ./bin/image-builder inspect --artifact ./out/centos-bootc-v1.37.4.oci.tar -f examples/centos-bootc-oci.yaml
+      - name: Render Windows Server 2022 zero-Packer cloud-builder recipes + SPDX SBOM
+        run: |
+          ./bin/image-builder build -f examples/windows-2022-aws.yaml
+          test -s ./out/windows-2022-recipes/ec2-image-builder-component.yaml
+          test -s ./out/windows-2022-recipes/ec2-image-builder-recipe.json
+          test -s ./out/windows-2022-recipes/azure-image-builder-template.json
+          test -s ./out/windows-2022-recipes/sbom.spdx.json
       - name: Run 2-node cluster acceptance test (when KVM is available)
         if: ${{ runner.os == 'Linux' }}
         run: |

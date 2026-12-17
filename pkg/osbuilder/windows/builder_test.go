@@ -1,0 +1,64 @@
+package windows
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"sigs.k8s.io/image-builder-v2/pkg/api/v1alpha1"
+	"sigs.k8s.io/image-builder-v2/pkg/osbuilder"
+)
+
+func TestWindowsRecipeGeneration(t *testing.T) {
+	spec := &v1alpha1.ImageBuildSpec{
+		Metadata: v1alpha1.ObjectMeta{Name: "capi-win-2022"},
+		Spec: v1alpha1.BuildSpecConfig{
+			OS:         v1alpha1.OSSpec{Family: v1alpha1.OSFamilyWindows, Version: "2022", Arch: v1alpha1.ArchAMD64},
+			Kubernetes: v1alpha1.KubernetesSpec{Version: "v1.37.4"},
+			Outputs:    []v1alpha1.OutputSpec{{Type: v1alpha1.OutputTypeRecipe, Target: "./out/win-recipes"}},
+		},
+	}
+	spec.Default()
+
+	b := New()
+	res, err := b.Build(context.Background(), osbuilder.BuildDeps{WorkDir: t.TempDir()}, spec)
+	if err != nil {
+		t.Fatalf("windows recipe Build failed: %v", err)
+	}
+	if res.PrimaryKind != osbuilder.ArtifactRecipeDir || res.RecipeDirPath == "" {
+		t.Fatalf("unexpected BuildResult: %+v", res)
+	}
+
+	compBytes, err := os.ReadFile(filepath.Join(res.RecipeDirPath, "ec2-image-builder-component.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compStr := string(compBytes)
+	for _, want := range []string{"v1.37.4", "2.4.3", "SHA256", "kubelet.exe", "containerd.exe"} {
+		if !strings.Contains(compStr, want) {
+			t.Errorf("expected %q in EC2 Image Builder component YAML", want)
+		}
+	}
+
+	for _, jsonFile := range []string{"ec2-image-builder-recipe.json", "azure-image-builder-template.json"} {
+		raw, err := os.ReadFile(filepath.Join(res.RecipeDirPath, jsonFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("invalid JSON in %s: %v", jsonFile, err)
+		}
+	}
+
+	// Verify live aws-ami output still cleanly returns ErrWindowsNotImplemented.
+	liveSpec := *spec
+	liveSpec.Spec.Outputs = []v1alpha1.OutputSpec{{Type: v1alpha1.OutputTypeAWSAMI, Target: "us-east-1"}}
+	if _, err := b.Build(context.Background(), osbuilder.BuildDeps{WorkDir: t.TempDir()}, &liveSpec); !errors.Is(err, ErrWindowsNotImplemented) {
+		t.Fatalf("expected ErrWindowsNotImplemented for live aws-ami windows build, got %v", err)
+	}
+}

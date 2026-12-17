@@ -130,6 +130,45 @@ mke2fs -t ext4 -d /rootfs -L root -O ^metadata_csum_seed -m 1 /out/root.ext4 %dM
 	)
 }
 
+// RunQemuImgConvert executes `qemu-img convert` using the host binary when available,
+// or automatically falls back to a rootless Alpine container with qemu-img (zero host deps!).
+func RunQemuImgConvert(ctx context.Context, srcPath, dstPath string, formatArgs ...string) error {
+	if _, err := exec.LookPath("qemu-img"); err == nil {
+		args := append([]string{"convert"}, formatArgs...)
+		args = append(args, srcPath, dstPath)
+		cmd := exec.CommandContext(ctx, "qemu-img", args...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("qemu-img %v failed: %w\n%s", args, err, string(out))
+		}
+		return nil
+	}
+
+	// Containerized fallback: requires only Docker on host.
+	absSrc, err := filepath.Abs(srcPath)
+	if err != nil {
+		return err
+	}
+	absDst, err := filepath.Abs(dstPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(absDst), 0o755); err != nil {
+		return err
+	}
+	qArgs := append([]string{"qemu-img", "convert"}, formatArgs...)
+	qArgs = append(qArgs, "/src/"+filepath.Base(absSrc), "/dst/"+filepath.Base(absDst))
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
+		"-v", filepath.Dir(absSrc)+":/src:ro",
+		"-v", filepath.Dir(absDst)+":/dst",
+		"docker.io/library/alpine:3.21",
+		"/bin/sh", "-c", "apk add --no-cache -q qemu-img && "+strings.Join(qArgs, " "),
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("containerized qemu-img %v failed: %w\n%s", qArgs, err, string(out))
+	}
+	return nil
+}
+
 // ConvertRaw converts a raw disk image into raw, qcow2, Azure-aligned fixed vhd, vSphere ova,
 // GCP disk.raw.tar.gz, or streamOptimized vmdk.
 func ConvertRaw(ctx context.Context, rawPath, outPath, format, vmName string) error {
@@ -137,7 +176,6 @@ func ConvertRaw(ctx context.Context, rawPath, outPath, format, vmName string) er
 		return err
 	}
 
-	var args []string
 	switch format {
 	case v1alpha1.OutputTypeRaw:
 		if rawPath == outPath {
@@ -145,26 +183,19 @@ func ConvertRaw(ctx context.Context, rawPath, outPath, format, vmName string) er
 		}
 		return copyFile(rawPath, outPath)
 	case v1alpha1.OutputTypeQCOW2:
-		args = []string{"convert", "-f", "raw", "-O", "qcow2", rawPath, outPath}
+		return RunQemuImgConvert(ctx, rawPath, outPath, "-f", "raw", "-O", "qcow2")
 	case v1alpha1.OutputTypeVHD:
 		// Azure requires fixed VHD aligned to whole MiB boundaries.
-		args = []string{"convert", "-f", "raw", "-O", "vpc", "-o", "subformat=fixed,force_size", rawPath, outPath}
+		return RunQemuImgConvert(ctx, rawPath, outPath, "-f", "raw", "-O", "vpc", "-o", "subformat=fixed,force_size")
 	case v1alpha1.OutputTypeGCPTar:
 		return BuildGCPTarGz(rawPath, outPath)
 	case v1alpha1.OutputTypeOVA:
 		return BuildOVA(ctx, rawPath, outPath, vmName)
 	case "vmdk":
-		args = []string{"convert", "-f", "raw", "-O", "vmdk", "-o", "subformat=streamOptimized", rawPath, outPath}
+		return RunQemuImgConvert(ctx, rawPath, outPath, "-f", "raw", "-O", "vmdk", "-o", "subformat=streamOptimized")
 	default:
 		return fmt.Errorf("unsupported disk conversion format %q", format)
 	}
-
-	cmd := exec.CommandContext(ctx, "qemu-img", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("qemu-img %v failed: %w\n%s", args, err, string(out))
-	}
-	return nil
 }
 
 func parseDiskSizeMB(size string) (int, error) {

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -84,9 +83,8 @@ func BuildOVA(ctx context.Context, rawPath, outOVAPath, vmName string) error {
 
 	vmdkName := vmName + "-disk1.vmdk"
 	vmdkPath := filepath.Join(tmpDir, vmdkName)
-	cmd := exec.CommandContext(ctx, "qemu-img", "convert", "-f", "raw", "-O", "vmdk", "-o", "subformat=streamOptimized", rawPath, vmdkPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("convert raw to streamOptimized vmdk: %w\n%s", err, string(out))
+	if err := RunQemuImgConvert(ctx, rawPath, vmdkPath, "-f", "raw", "-O", "vmdk", "-o", "subformat=streamOptimized"); err != nil {
+		return fmt.Errorf("convert raw to streamOptimized vmdk: %w", err)
 	}
 
 	vmdkInfo, err := os.Stat(vmdkPath)

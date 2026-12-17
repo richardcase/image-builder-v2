@@ -238,9 +238,8 @@ func inspectDiskImage(ctx context.Context, path string, spec *v1alpha1.ImageBuil
 		}
 		defer os.RemoveAll(tmpDir)
 		rawPath = filepath.Join(tmpDir, "disk.raw")
-		cmd := exec.CommandContext(ctx, "qemu-img", "convert", "-f", "qcow2", "-O", "raw", path, rawPath)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("convert qcow2 for inspection: %w\n%s", err, string(out))
+		if err := disk.RunQemuImgConvert(ctx, path, rawPath, "-f", "qcow2", "-O", "raw"); err != nil {
+			return nil, fmt.Errorf("convert qcow2 for inspection: %w", err)
 		}
 	}
 
@@ -313,6 +312,14 @@ echo "===CONTAINERD==="
 debugfs -R "cat /etc/containerd/config.toml" /in/root.ext4 2>/dev/null || true
 echo "===SSHKEYS==="
 debugfs -R "ls /etc/ssh" /in/root.ext4 2>/dev/null || true
+echo "===CLOUDINIT==="
+debugfs -R "cat /etc/cloud/cloud.cfg.d/99-image-builder.cfg" /in/root.ext4 2>/dev/null || true
+echo "===EC2DRIVERS==="
+KVER=$(debugfs -R "ls -p /usr/lib/modules" /in/root.ext4 2>/dev/null | awk -F/ 'NF>5 && $6 !~ /^\.\.?$/ && $6 != "" {print $6; exit}')
+if [ -n "$KVER" ]; then
+  debugfs -R "cat /usr/lib/modules/${KVER}/modules.dep" /in/root.ext4 2>/dev/null | grep -E '(ena|nvme)\.ko' || true
+  debugfs -R "cat /usr/lib/modules/${KVER}/modules.builtin" /in/root.ext4 2>/dev/null | grep -E '(ena|nvme)\.ko' || true
+fi
 `)
 
 	cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
@@ -353,6 +360,23 @@ debugfs -R "ls /etc/ssh" /in/root.ext4 2>/dev/null || true
 	report.add("containerd.configVersion", strings.Contains(output, wantCfgVer), fmt.Sprintf("expects %s for containerd %s", wantCfgVer, spec.Spec.Runtime.Version))
 	report.add("containerd.systemdCgroup", strings.Contains(output, "SystemdCgroup = true"), "SystemdCgroup = true")
 	report.add("sysprep.noSSHHostKeys", !strings.Contains(output, "ssh_host_") || !strings.Contains(output, "_key"), "no baked SSH host keys")
+
+	// CAPA / cloud readiness checks (Ubuntu cloud-init datasources + EC2 Nitro ENA/NVMe kernel drivers).
+	if spec.Spec.OS.Family == v1alpha1.OSFamilyUbuntu {
+		cloudInitIdx := strings.Index(output, "===CLOUDINIT===")
+		ec2Idx := strings.Index(output, "===EC2DRIVERS===")
+		var cloudInitSec, ec2Sec string
+		if cloudInitIdx >= 0 && ec2Idx > cloudInitIdx {
+			cloudInitSec = output[cloudInitIdx:ec2Idx]
+		}
+		if ec2Idx >= 0 {
+			ec2Sec = output[ec2Idx:]
+		}
+		report.add("cloudinit.ec2Datasource", strings.Contains(cloudInitSec, "Ec2"), "cloud-init datasource_list includes Ec2")
+		hasENA := strings.Contains(ec2Sec, "ena.ko")
+		hasNVMe := strings.Contains(ec2Sec, "nvme.ko")
+		report.add("kernel.ec2Drivers", hasENA && hasNVMe, fmt.Sprintf("EC2 Nitro drivers present (ena=%v, nvme=%v)", hasENA, hasNVMe))
+	}
 
 	if spec.Spec.Kubernetes.PrepullImages {
 		report.add("prepull.imagesTar", strings.Contains(output, "FOUND:/var/lib/image-builder/preloaded-images.tar:"), "expects /var/lib/image-builder/preloaded-images.tar")
