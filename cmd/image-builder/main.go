@@ -28,8 +28,9 @@ func main() {
 	defer cancel()
 
 	root := &cobra.Command{
-		Use:   "image-builder",
-		Short: "Next-generation Go + BuildKit node image builder for Kubernetes Cluster API",
+		Use:          "image-builder",
+		Short:        "Next-generation Go + BuildKit node image builder for Kubernetes Cluster API",
+		SilenceUsage: true,
 	}
 
 	root.AddCommand(

@@ -153,7 +153,7 @@ func smokeBootInstance(t *testing.T, ec2Cli *ec2.Client, amiID string, instType 
 	defer cancel()
 
 	t.Logf("Launching smoke-boot EC2 instance (%s) from %s...", instType, amiID)
-	runOut, err := ec2Cli.RunInstances(ctx, &ec2.RunInstancesInput{
+	runIn := &ec2.RunInstancesInput{
 		ImageId:      aws.String(amiID),
 		InstanceType: instType,
 		MinCount:     aws.Int32(1),
@@ -164,7 +164,11 @@ func smokeBootInstance(t *testing.T, ec2Cli *ec2.Client, amiID string, instType 
 				Tags:         []ec2types.Tag{{Key: aws.String("Name"), Value: aws.String("image-builder-v2-smoke-test")}},
 			},
 		},
-	})
+	}
+	if sub := os.Getenv("AWS_SUBNET_ID"); sub != "" {
+		runIn.SubnetId = aws.String(sub)
+	}
+	runOut, err := ec2Cli.RunInstances(ctx, runIn)
 	if err != nil || len(runOut.Instances) == 0 {
 		t.Fatalf("RunInstances (%s) failed: %v", instType, err)
 	}

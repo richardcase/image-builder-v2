@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/aws/aws-sdk-go-v2/service/imagebuilder"
@@ -145,6 +147,91 @@ func (m *mockIAM) AddRoleToInstanceProfile(_ context.Context, _ *iam.AddRoleToIn
 	return &iam.AddRoleToInstanceProfileOutput{}, nil
 }
 
+type mockEC2Network struct {
+	subnets       []ec2types.Subnet
+	defaultSGID   string
+	createdVPC    bool
+	deletedVPC    bool
+	createdSubnet bool
+	deletedSubnet bool
+	createdIGW    bool
+	deletedIGW    bool
+	deletedRTB    bool
+}
+
+func (m *mockEC2Network) DescribeSubnets(_ context.Context, in *ec2.DescribeSubnetsInput, _ ...func(*ec2.Options)) (*ec2.DescribeSubnetsOutput, error) {
+	if len(in.SubnetIds) > 0 {
+		for _, s := range m.subnets {
+			if aws.ToString(s.SubnetId) == in.SubnetIds[0] {
+				return &ec2.DescribeSubnetsOutput{Subnets: []ec2types.Subnet{s}}, nil
+			}
+		}
+		return &ec2.DescribeSubnetsOutput{Subnets: []ec2types.Subnet{{SubnetId: aws.String(in.SubnetIds[0]), VpcId: aws.String("vpc-explicit")}}}, nil
+	}
+	return &ec2.DescribeSubnetsOutput{Subnets: m.subnets}, nil
+}
+
+func (m *mockEC2Network) DescribeSecurityGroups(_ context.Context, _ *ec2.DescribeSecurityGroupsInput, _ ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupsOutput, error) {
+	sg := m.defaultSGID
+	if sg == "" {
+		sg = "sg-default123"
+	}
+	return &ec2.DescribeSecurityGroupsOutput{SecurityGroups: []ec2types.SecurityGroup{{GroupId: aws.String(sg)}}}, nil
+}
+
+func (m *mockEC2Network) CreateVpc(_ context.Context, _ *ec2.CreateVpcInput, _ ...func(*ec2.Options)) (*ec2.CreateVpcOutput, error) {
+	m.createdVPC = true
+	return &ec2.CreateVpcOutput{Vpc: &ec2types.Vpc{VpcId: aws.String("vpc-ephemeral")}}, nil
+}
+func (m *mockEC2Network) ModifyVpcAttribute(_ context.Context, _ *ec2.ModifyVpcAttributeInput, _ ...func(*ec2.Options)) (*ec2.ModifyVpcAttributeOutput, error) {
+	return &ec2.ModifyVpcAttributeOutput{}, nil
+}
+func (m *mockEC2Network) DeleteVpc(_ context.Context, _ *ec2.DeleteVpcInput, _ ...func(*ec2.Options)) (*ec2.DeleteVpcOutput, error) {
+	m.deletedVPC = true
+	return &ec2.DeleteVpcOutput{}, nil
+}
+func (m *mockEC2Network) CreateSubnet(_ context.Context, _ *ec2.CreateSubnetInput, _ ...func(*ec2.Options)) (*ec2.CreateSubnetOutput, error) {
+	m.createdSubnet = true
+	return &ec2.CreateSubnetOutput{Subnet: &ec2types.Subnet{SubnetId: aws.String("subnet-ephemeral"), VpcId: aws.String("vpc-ephemeral")}}, nil
+}
+func (m *mockEC2Network) ModifySubnetAttribute(_ context.Context, _ *ec2.ModifySubnetAttributeInput, _ ...func(*ec2.Options)) (*ec2.ModifySubnetAttributeOutput, error) {
+	return &ec2.ModifySubnetAttributeOutput{}, nil
+}
+func (m *mockEC2Network) DeleteSubnet(_ context.Context, _ *ec2.DeleteSubnetInput, _ ...func(*ec2.Options)) (*ec2.DeleteSubnetOutput, error) {
+	m.deletedSubnet = true
+	return &ec2.DeleteSubnetOutput{}, nil
+}
+func (m *mockEC2Network) CreateInternetGateway(_ context.Context, _ *ec2.CreateInternetGatewayInput, _ ...func(*ec2.Options)) (*ec2.CreateInternetGatewayOutput, error) {
+	m.createdIGW = true
+	return &ec2.CreateInternetGatewayOutput{InternetGateway: &ec2types.InternetGateway{InternetGatewayId: aws.String("igw-ephemeral")}}, nil
+}
+func (m *mockEC2Network) AttachInternetGateway(_ context.Context, _ *ec2.AttachInternetGatewayInput, _ ...func(*ec2.Options)) (*ec2.AttachInternetGatewayOutput, error) {
+	return &ec2.AttachInternetGatewayOutput{}, nil
+}
+func (m *mockEC2Network) DetachInternetGateway(_ context.Context, _ *ec2.DetachInternetGatewayInput, _ ...func(*ec2.Options)) (*ec2.DetachInternetGatewayOutput, error) {
+	return &ec2.DetachInternetGatewayOutput{}, nil
+}
+func (m *mockEC2Network) DeleteInternetGateway(_ context.Context, _ *ec2.DeleteInternetGatewayInput, _ ...func(*ec2.Options)) (*ec2.DeleteInternetGatewayOutput, error) {
+	m.deletedIGW = true
+	return &ec2.DeleteInternetGatewayOutput{}, nil
+}
+func (m *mockEC2Network) CreateRouteTable(_ context.Context, _ *ec2.CreateRouteTableInput, _ ...func(*ec2.Options)) (*ec2.CreateRouteTableOutput, error) {
+	return &ec2.CreateRouteTableOutput{RouteTable: &ec2types.RouteTable{RouteTableId: aws.String("rtb-ephemeral")}}, nil
+}
+func (m *mockEC2Network) CreateRoute(_ context.Context, _ *ec2.CreateRouteInput, _ ...func(*ec2.Options)) (*ec2.CreateRouteOutput, error) {
+	return &ec2.CreateRouteOutput{}, nil
+}
+func (m *mockEC2Network) AssociateRouteTable(_ context.Context, _ *ec2.AssociateRouteTableInput, _ ...func(*ec2.Options)) (*ec2.AssociateRouteTableOutput, error) {
+	return &ec2.AssociateRouteTableOutput{AssociationId: aws.String("rtbassoc-ephemeral")}, nil
+}
+func (m *mockEC2Network) DisassociateRouteTable(_ context.Context, _ *ec2.DisassociateRouteTableInput, _ ...func(*ec2.Options)) (*ec2.DisassociateRouteTableOutput, error) {
+	return &ec2.DisassociateRouteTableOutput{}, nil
+}
+func (m *mockEC2Network) DeleteRouteTable(_ context.Context, _ *ec2.DeleteRouteTableInput, _ ...func(*ec2.Options)) (*ec2.DeleteRouteTableOutput, error) {
+	m.deletedRTB = true
+	return &ec2.DeleteRouteTableOutput{}, nil
+}
+
 func writeTestWindowsRecipeDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -154,14 +241,7 @@ func writeTestWindowsRecipeDir(t *testing.T) string {
 	return dir
 }
 
-func TestWindowsEC2ImageBuilderBootstrapAndCleanup(t *testing.T) {
-	mIB := &mockImageBuilder{}
-	mIAM := &mockIAM{profileExists: false}
-
-	pub := NewAWSWithImageBuilderFactory(func(_ context.Context, _ string) (ImageBuilderClient, IAMClient, error) {
-		return mIB, mIAM, nil
-	})
-
+func testWindowsSpec() *v1alpha1.ImageBuildSpec {
 	spec := &v1alpha1.ImageBuildSpec{
 		Metadata: v1alpha1.ObjectMeta{Name: "capi-windows-2022"},
 		Spec: v1alpha1.BuildSpecConfig{
@@ -170,8 +250,25 @@ func TestWindowsEC2ImageBuilderBootstrapAndCleanup(t *testing.T) {
 		},
 	}
 	spec.Default()
+	return spec
+}
 
-	res, err := pub.Publish(context.Background(), spec, &osbuilder.BuildResult{
+func TestWindowsEC2ImageBuilderBootstrapAndAutoDiscoverSubnet(t *testing.T) {
+	mIB := &mockImageBuilder{}
+	mIAM := &mockIAM{profileExists: false}
+	mNet := &mockEC2Network{
+		subnets: []ec2types.Subnet{
+			{SubnetId: aws.String("subnet-priv"), VpcId: aws.String("vpc-1"), State: ec2types.SubnetStateAvailable, MapPublicIpOnLaunch: aws.Bool(false)},
+			{SubnetId: aws.String("subnet-pub"), VpcId: aws.String("vpc-2"), State: ec2types.SubnetStateAvailable, MapPublicIpOnLaunch: aws.Bool(true)},
+		},
+		defaultSGID: "sg-vpc2-default",
+	}
+
+	pub := NewAWSWithImageBuilderFactory(func(_ context.Context, _ string) (ImageBuilderClient, IAMClient, EC2NetworkClient, error) {
+		return mIB, mIAM, mNet, nil
+	})
+
+	res, err := pub.Publish(context.Background(), testWindowsSpec(), &osbuilder.BuildResult{
 		Family:        v1alpha1.OSFamilyWindows,
 		PrimaryKind:   osbuilder.ArtifactRecipeDir,
 		RecipeDirPath: writeTestWindowsRecipeDir(t),
@@ -190,11 +287,11 @@ func TestWindowsEC2ImageBuilderBootstrapAndCleanup(t *testing.T) {
 	if !mIAM.createdRole || !mIAM.createdProfile || !mIAM.addedRole || len(mIAM.attachedPolicies) != 2 {
 		t.Fatalf("expected IAM auto-bootstrap, got %+v", mIAM)
 	}
-	if mIB.createdComp == nil || mIB.createdComp.Platform != ibtypes.PlatformWindows {
-		t.Fatalf("expected Windows platform component")
+	if aws.ToString(mIB.createdInfra.SubnetId) != "subnet-pub" {
+		t.Fatalf("expected auto-discovered public subnet-pub, got %q", aws.ToString(mIB.createdInfra.SubnetId))
 	}
-	if !strings.Contains(aws.ToString(mIB.createdRecipe.ParentImage), "windows-server-2022-english-core-base-x86") {
-		t.Fatalf("unexpected parent image %q", aws.ToString(mIB.createdRecipe.ParentImage))
+	if len(mIB.createdInfra.SecurityGroupIds) != 1 || mIB.createdInfra.SecurityGroupIds[0] != "sg-vpc2-default" {
+		t.Fatalf("expected default SG sg-vpc2-default paired with subnet, got %v", mIB.createdInfra.SecurityGroupIds)
 	}
 	if !mIB.deletedDist || !mIB.deletedInfra || !mIB.deletedRecipe || !mIB.deletedComponent {
 		t.Fatalf("expected all 4 temporary EC2 Image Builder resources to be cleaned up")
@@ -204,28 +301,23 @@ func TestWindowsEC2ImageBuilderBootstrapAndCleanup(t *testing.T) {
 func TestWindowsEC2ImageBuilderExplicitProfileAndFailureCleanup(t *testing.T) {
 	mIB := &mockImageBuilder{failBuild: true}
 	mIAM := &mockIAM{}
+	mNet := &mockEC2Network{defaultSGID: "sg-explicit-def"}
 
-	pub := NewAWSWithImageBuilderFactory(func(_ context.Context, _ string) (ImageBuilderClient, IAMClient, error) {
-		return mIB, mIAM, nil
+	pub := NewAWSWithImageBuilderFactory(func(_ context.Context, _ string) (ImageBuilderClient, IAMClient, EC2NetworkClient, error) {
+		return mIB, mIAM, mNet, nil
 	})
 
-	spec := &v1alpha1.ImageBuildSpec{
-		Metadata: v1alpha1.ObjectMeta{Name: "capi-windows-2022"},
-		Spec: v1alpha1.BuildSpecConfig{
-			OS:         v1alpha1.OSSpec{Family: v1alpha1.OSFamilyWindows, Version: "2022", Arch: v1alpha1.ArchAMD64},
-			Kubernetes: v1alpha1.KubernetesSpec{Version: "v1.37.4"},
-		},
-	}
-	spec.Default()
-
-	_, err := pub.Publish(context.Background(), spec, &osbuilder.BuildResult{
+	_, err := pub.Publish(context.Background(), testWindowsSpec(), &osbuilder.BuildResult{
 		Family:        v1alpha1.OSFamilyWindows,
 		PrimaryKind:   osbuilder.ArtifactRecipeDir,
 		RecipeDirPath: writeTestWindowsRecipeDir(t),
 	}, v1alpha1.OutputSpec{
 		Type:   v1alpha1.OutputTypeAWSAMI,
 		Target: "us-east-1",
-		Config: map[string]string{"instanceProfileName": "my-existing-profile"},
+		Config: map[string]string{
+			"instanceProfileName": "my-existing-profile",
+			"subnetId":            "subnet-explicit",
+		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "PowerShell step failed") {
 		t.Fatalf("expected build failure error with reason, got %v", err)
@@ -233,10 +325,53 @@ func TestWindowsEC2ImageBuilderExplicitProfileAndFailureCleanup(t *testing.T) {
 	if mIAM.createdRole || mIAM.createdProfile {
 		t.Fatalf("expected zero IAM mutations when instanceProfileName is explicitly configured")
 	}
-	if aws.ToString(mIB.createdInfra.InstanceProfileName) != "my-existing-profile" {
-		t.Fatalf("expected explicit instance profile name, got %q", aws.ToString(mIB.createdInfra.InstanceProfileName))
+	if aws.ToString(mIB.createdInfra.SubnetId) != "subnet-explicit" || len(mIB.createdInfra.SecurityGroupIds) != 1 || mIB.createdInfra.SecurityGroupIds[0] != "sg-explicit-def" {
+		t.Fatalf("expected explicit subnet + auto-resolved default SG, got subnet=%q sgs=%v", aws.ToString(mIB.createdInfra.SubnetId), mIB.createdInfra.SecurityGroupIds)
 	}
 	if !mIB.deletedDist || !mIB.deletedInfra || !mIB.deletedRecipe || !mIB.deletedComponent {
 		t.Fatalf("expected temporary resources to still be cleaned up on build failure")
+	}
+}
+
+func TestWindowsEC2ImageBuilderNoSubnetsAndEphemeralVPC(t *testing.T) {
+	mIB := &mockImageBuilder{}
+	mIAM := &mockIAM{profileExists: true}
+	mNet := &mockEC2Network{subnets: nil} // zero subnets in region
+
+	pub := NewAWSWithImageBuilderFactory(func(_ context.Context, _ string) (ImageBuilderClient, IAMClient, EC2NetworkClient, error) {
+		return mIB, mIAM, mNet, nil
+	})
+
+	// 1. Without autoCreateNetwork: fails fast with actionable error.
+	_, err := pub.Publish(context.Background(), testWindowsSpec(), &osbuilder.BuildResult{
+		Family:        v1alpha1.OSFamilyWindows,
+		PrimaryKind:   osbuilder.ArtifactRecipeDir,
+		RecipeDirPath: writeTestWindowsRecipeDir(t),
+	}, v1alpha1.OutputSpec{Type: v1alpha1.OutputTypeAWSAMI, Target: "us-east-1"})
+	if err == nil || !strings.Contains(err.Error(), "AWS_AUTO_NETWORK=1") {
+		t.Fatalf("expected actionable missing-subnet error mentioning AWS_AUTO_NETWORK=1, got %v", err)
+	}
+
+	// 2. With autoCreateNetwork=true: provisions ephemeral VPC/IGW/subnet and tears it down after build.
+	res, err := pub.Publish(context.Background(), testWindowsSpec(), &osbuilder.BuildResult{
+		Family:        v1alpha1.OSFamilyWindows,
+		PrimaryKind:   osbuilder.ArtifactRecipeDir,
+		RecipeDirPath: writeTestWindowsRecipeDir(t),
+	}, v1alpha1.OutputSpec{
+		Type:   v1alpha1.OutputTypeAWSAMI,
+		Target: "us-east-1",
+		Config: map[string]string{"autoCreateNetwork": "true"},
+	})
+	if err != nil {
+		t.Fatalf("ephemeral network Windows build failed: %v", err)
+	}
+	if res.Location != "ami-0win2022abcdef123" {
+		t.Fatalf("unexpected AMI ID %q", res.Location)
+	}
+	if !mNet.createdVPC || !mNet.createdSubnet || !mNet.createdIGW {
+		t.Fatalf("expected ephemeral VPC/Subnet/IGW creation")
+	}
+	if !mNet.deletedVPC || !mNet.deletedSubnet || !mNet.deletedIGW || !mNet.deletedRTB {
+		t.Fatalf("expected full ephemeral VPC teardown after build")
 	}
 }

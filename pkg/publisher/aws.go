@@ -131,6 +131,9 @@ func (a *AWS) Publish(ctx context.Context, spec *v1alpha1.ImageBuildSpec, artifa
 	}
 
 	region := output.Target
+	if envRegion := os.Getenv("AWS_REGION"); envRegion != "" {
+		region = envRegion
+	}
 	ebsCli, ec2Cli, err := a.clientFactory(ctx, region)
 	if err != nil {
 		return nil, err
